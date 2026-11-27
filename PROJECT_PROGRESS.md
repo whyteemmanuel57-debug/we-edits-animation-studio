@@ -246,3 +246,29 @@ switch ratios in the top bar → **▶** → **⬇ Export MP4**.
   (background refresh fills the cache), or bump `VERSION` in `sw.js`.
 - Deployment to a permanent public URL (PART 9) is **not done yet** — requires your hosting choice
   (see PART 10 disclosure before picking a host).
+
+---
+
+# 🧪 PART 12 — RENDERED TESTS 1–8 (2026-11-27, all PASS)
+
+All tests ran in the real browser against `http://localhost:3000/studio3d.html`,
+on **rendered 3D output** (not storyboard text). 0 console errors throughout.
+
+| # | Test | How it was verified | Result |
+|---|---|---|---|
+| 1 | **Two characters** | Story → 2 actors (Luna lead / Max support), Luna's `wave` raises `shR` 0 → −2.3 rad while Max stays idle; rendered frame 32.9 % colored pixels | ✅ |
+| 2 | **Three characters** | 3 actors; char 2 `sit` hips 0.675 → 0.48 (−0.195) and `standup` → 0.675; book prop exchanges between actors (holder −1 → 0 → 1). **Bug found & fixed:** "handed the book" had no pickup step, so the book started on the floor — now a handover without pickup means the giver holds it from t=0 (`studio.js`) | ✅ |
+| 3 | **Sequential actions** | 4 ordered, non-overlapping steps matching the story: opened→`gesture`, took out→`pickup`+cake prop, placed→`gesture`, lit/blew→`talk`. **Bug found & fixed:** verbs *took out / placed / lit / blew* were missing from `ACTION_RULES` — added (`storyboard.js`) | ✅ |
+| 4 | **Emotion** | `surprise` step: browY 0.119, eyes 1.34, lids −0.72, mouth 0.36 · `laugh` step: mouth 0.85, eyes squint 0.35 — clearly distinct | ✅ |
+| 5 | **Consistency** | Luna = `ch0` in both scenes; identical visual params (fair / brown-long / yellow / indigo / red, headScale 1.300) scene-to-scene | ✅ |
+| 6 | **Cinematic quality** | Distinct shots per scene (`threequarter`+dollyin, `twoshot`+dollyout), different environments, 6/8 luminance bins used (real shadow→highlight range), 276 quantized colors — not a flat image | ✅ |
+| 7 | **Aspect ratios** | 16:9→1.778, 9:16→0.563, 1:1→1.000, 4:5→0.800, 4:3→1.334, 3:2→1.501, custom 800×1200→0.666 — viewport matches export exactly for all 7 | ✅ |
+| 8 | **Persistence across devices** | Export project JSON (12.7 KB) → wipe localStorage → reload (0 scenes) → import file → 2 scenes + 7 chars restored → reload again → still there, 0 errors | ✅ |
+
+*Fixed during testing (2 real bugs, no regressions):* handover-without-pickup prop origin;
+missing story verbs. Both re-verified after the fix.
+
+**Earlier regression sweep (same day, still green):** lids blink 1.75/−0.47, Test-D expression
+metrics exact, props floor→giver→receiver, camera dolly wide→framed→reset, playback 0:00→0:03
+with camera motion + pause, PWA (manifest MIME, SW registered+controlling, 27 assets cached),
+responsive (media rules parse, no overflow at 816 px), cross-reload persistence.

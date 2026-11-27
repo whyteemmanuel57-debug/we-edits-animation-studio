@@ -195,7 +195,10 @@ function buildSceneProps(scene) {
     viewer.scene.add(g);
     sceneProps.push({
       kind: rec.kind, group: g, giver, receiver,
-      pickupT: rec.pickup ? rec.pickup.start + rec.pickup.dur * 0.55 : Infinity,
+      /* no pickup step but a handover exists ("Ada handed the book to Kai"):
+         the giver already holds it from the start — never on the floor */
+      pickupT: rec.pickup ? rec.pickup.start + rec.pickup.dur * 0.55
+              : rec.handover ? 0 : Infinity,
       handoverT: rec.handover ? rec.handover.start + rec.handover.dur * 0.6 : Infinity,
       rest, holder: -1
     });

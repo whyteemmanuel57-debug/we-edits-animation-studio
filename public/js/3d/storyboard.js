@@ -218,8 +218,10 @@ export function assignCast(names, characters) {
    ============================================================ */
 const ACTION_RULES = [
   [/\b(entered|enters|enter|arrived|arrives|came in|walked in|stepped in|ran in|walked up|approached|showed up|came through|burst in|came back)\b/i, 'walk', { enter: true }],
-  [/\b(picked up|picks up|pick up|grabbed|grabs|grab|lifted|lifts|bent down|stooped|reached down)\b/i, 'pickup', {}],
+  [/\b(picked up|picks up|pick up|picked|grabbed|grabs|grab|lifted|lifts|bent down|stooped|reached down|took out|takes out|take out|removed|removes|pulled out|pulls out)\b/i, 'pickup', {}],
   [/\b(handed over|handed|gives|gave|give|offered|offers|passed it|hand over|held out)\b/i, 'handover', {}],
+  [/\b(placed|places|place|put|puts|set down|laid down|laid|lay it down|rested it|laid it)\b/i, 'gesture', {}],
+  [/\b(lit|lights|light|ignited|ignites|blew out|blows out|blow out|blew|blows|blew it out)\b/i, 'talk', {}],
   [/\b(stood up|stands up|stand up|rose to|got up|jumped up|leapt up)\b/i, 'standup', {}],
   [/\b(sat down|sits down|sit down|settled down|plopped down)\b/i, 'sitdown', {}],
   [/\b(sitting|sat|seated|rested|settled)\b/i, 'sit', {}],

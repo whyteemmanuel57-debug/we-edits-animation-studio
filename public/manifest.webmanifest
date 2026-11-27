@@ -1,0 +1,19 @@
+{
+  "name": "WE Edits Animation Studio",
+  "short_name": "WE Edits",
+  "description": "Write a story → get a cinematic 3D animated video. Runs entirely in your browser.",
+  "id": "/studio3d.html",
+  "start_url": "/studio3d.html",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#12121c",
+  "theme_color": "#12121c",
+  "categories": ["video", "productivity", "entertainment"],
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

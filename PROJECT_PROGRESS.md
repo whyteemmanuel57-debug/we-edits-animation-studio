@@ -1,0 +1,248 @@
+# 📋 PROJECT_PROGRESS — WE Edits Animation Studio
+
+---
+
+# 🔍 PART 1 — MASTER AUDIT (2026-11-25, per master instruction)
+
+## 1.1 Codebase inventory (what exists)
+
+| Area | Files | Verdict |
+|---|---|---|
+| 2D studio (Phase 1) | `index.html`, `js/app.js`, `scenes.js`, `engine.js`, `exporter.js` | Complete, tested, working |
+| 3D studio (Phase 2/3/3.5) | `studio3d.html`, `studio3d.css`, `js/3d/*` (studio 72 KB, storyboard 37 KB, character 23 KB, animations 21 KB, environments 18 KB, viewer 16 KB, materials 3 KB) | Complete, tested |
+| Shared | `splitter.js`, `audio.js`, `styles.css` | Working |
+| Server | `server.js` (express + TTS + ffmpeg convert) | Working, tested |
+| Docs | `ROADMAP.md`, `README.md`, `PROJECT_PROGRESS.md` | Updated |
+| Vendor | `vendor/three/` (local r0.187) | No downloads needed |
+| **Missing** | PWA manifest, service worker, login/registration, deployment config | Never built (see §1.5) |
+
+## 1.2 Roadmap phases — actual status
+
+| Phase | Original requirement | Status |
+|---|---|---|
+| 1 | 2D cartoon studio | ✅ complete + regression-tested |
+| 2 | 3D foundations (viewer, characters, animations, environments, story→scenes) | ✅ complete + tested |
+| 3 | Storyboard architecture + cinematic visual quality | ✅ complete + tested |
+| 3.5 | Quality upgrade (story understanding, multi-character, ratios, branding) | ✅ complete + Tests A–F green |
+| **4** | **"(reserved; not yet defined by product owner)"** | ⬜ **no requirements exist in the original roadmap — awaiting the product owner's definition** |
+| 5 | Rigging pass · camera movement (dolly/orbit/pan) · **3D props library in story scenes** · reflections/effects · export pipeline · end-to-end test | 🔶 partially done: blends ✅, export ✅ tested, reflections (IBL) ✅; **camera movement ❌, props ❌, end-to-end test pending** |
+
+## 1.3 Is it genuine 3D? — **YES (verified in code)**
+
+Real `THREE.WebGLRenderer`, perspective camera, `MeshStandardMaterial` PBR,
+image-based lighting (PMREM RoomEnvironment), ACES filmic tone mapping,
+PCF-soft shadow maps with bias tuning, per-environment light rigs, fog,
+time-of-day relighting, orbit controls. **No flat 2D images are used anywhere
+in the 3D pipeline.** The childish impression does NOT come from "fake 3D" —
+it comes from the causes below.
+
+## 1.4 Why the animation reads as "child's drawing" — root causes
+
+1. **Toy-sphere character sculpts.** Heads are scaled spheres; hands are balls
+   with a thumb; no eyelids (blink = eye squash); no lips; no brow ridge or
+   eye sockets; capsule torso. Round chibi silhouettes read as LEGO/toys, not
+   as sculpted film characters.
+2. **Fake lip sync.** `talk` drives the mouth with a fixed sine
+   (`0.35 + 0.5·|sin(t·9)|`) — the flap has **nothing to do with the actual
+   spoken audio**. This is the single loudest "animation is fake" signal.
+3. **Foot sliding.** Walk/run cycles are purely time-based while the body's
+   movement speed varies per step → feet skate instead of planting.
+4. **No weight & secondary motion.** One-shots use plain smoothstep: no
+   anticipation, no follow-through/head lag, minimal idle (no breathing chest,
+   no weight shift), talk arms float in a fixed loop with no gesture variety.
+5. **Props are simulated.** `guessProps()` output appears only as a **text chip
+   on the storyboard card** — no prop is ever built in 3D. "Picks up a bag"
+   animates the bend but **no bag exists**, so object interaction is fake.
+6. **Static cameras.** Framing is instant and fixed — zero cinematic movement
+   (the roadmap's Phase-5 dolly/orbit/pan requirement).
+7. **Box-furniture environments.** Bare boxes/spheres for furniture; acceptable
+   low-poly, but no set dressing depth, no particles/effects.
+
+## 1.5 Placeholder / incomplete / simulated features (honest list)
+
+- **Props in scenes** — simulated (text chip only). *Required by Test 3.*
+- **Lip sync** — simulated (fixed sine flap), not audio-driven.
+- **Object interaction (pickup/handover)** — body moves, object invisible.
+- **Camera movement** — not implemented (Phase 5 requirement).
+- **Rigging pass "blend-ready skeleton"** — rig exists; no pose-blend library
+  or skeleton metadata yet (Phase 5 requirement).
+- **PWA / manifest / app icon / login screens** — never existed; the app is
+  local-first with no auth (deployment question in Part 9 pending user input).
+- **MP4 average-fps metadata** — known cosmetic MediaRecorder VFR quirk
+  (playback unaffected), inherited from Phase 1.
+
+## 1.6 Gaps vs the master instruction
+
+| Part | Requirement | Gap |
+|---|---|---|
+| 2 | Cinematic 3D engine | Root causes §1.4 — the main work |
+| 3 | Story→animation correctness | ✅ done in 3.5 (speakers, order, multi-char) — will be re-tested as TEST 1–4 |
+| 4 | Character consistency | ✅ done in 3.5 (TEST 5) |
+| 5 | Cinematic scene production | Camera **movement** + props missing |
+| 6 | Complete remaining phases | Phase 5 (partial), Phase 4 undefined |
+| 7 | Aspect ratios + export | ✅ done in 3.5 (7 ratios + MP4 tested) |
+| 8 | Rename + branding + logo slot | ✅ done; PWA manifest still to add |
+| 9 | Online access, permanent URL | ❌ **not deployed — requires user decision/accounts (asking)** |
+| 10 | Zero-cost architecture | ✅ all FOSS/local; limits documented below |
+| 11 | 8 GB performance | ✅ preview/final quality + caps |
+| 12 | Real tests 1–8 | TEST 1–7 ≈ done; re-run all after upgrade; TEST 8 needs deployment |
+
+---
+
+# ✅ Phase 3.5 record (completed 2026-11-25)
+
+## ✅ 1. Improved (quality upgrades that were missing before)
+
+| Area | What changed |
+|---|---|
+| Story accuracy | The story is now *understood*: proper-noun cast detection (a stable cast — the same name is always the same character in every scene), who speaks / who listens / who acts resolved per sentence, quoted fragments merged into one voiced line, compound sentences split into **ordered action steps** ("entered, picked up the bag and sat down" → enter → pickup → sitdown) instead of one generic action |
+| Multi-character scenes | Blocking for 2–4+ characters: bodies open toward the camera and angled toward each other, heads/eyes turn toward whoever is speaking (runtime gaze), every spoken step is owned by the right character's mouth, group actions ("all three hugged") play on everybody |
+| Animation quality | 11 new seekable animations (look, turn, nod, shrug, listen, gesture, pickup, handover, surprise, standup, sitdown) + grounded sit pose with matching sit-down/stand-up transitions; 0.4 s cross-fades between steps; movement windows tied to step duration (no moonwalk) |
+| Camera work | Content-based shots: emotion → close-up on the reactor, 3+ characters → wide, two-char dialogue → two-shot / over-the-shoulder alternating, entrance → tracking; framing includes initial positions **and** all move targets so nobody is cropped; instant re-frame on scene change, tween only on manual shot change |
+| Aspect ratios | 16:9 · 9:16 · 1:1 · **4:5 · 4:3 · 3:2 · custom W×H** (160–2560 px). Viewport, camera framing, export canvas and `--export-ratio` all follow the real ratio; switching ratio re-frames and never destroys scenes/characters |
+| Performance (8 GB RAM) | ⚡ Preview quality (pixel ratio 1, 1024 px shadows) vs ✨ Final (native DPR, 2048 px shadows); export always renders Final then restores the chosen quality — preview speed never costs final quality |
+| Voice | One TTS line per spoken step, all fetched first, then scheduled from a single time anchor → speakers alternate correctly instead of one narration blob |
+| Branding | Renamed **ToonForge → WE Edits Animation Studio** everywhere users look: app name, dashboard/nav, browser title, favicon, UI labels, server console, download filenames (`we-edits-*.mp4/.json`). A **logo slot** is prepared for your own `logo.png` (drop it next to the pages; neutral 🎬 until then — nothing invented) |
+| Free access | All local/FOSS: local `msedge-tts` voices, bundled `ffmpeg-static`, local Three.js copy, no paid APIs/credits/subscriptions |
+
+## 🔨 2. Implemented (files touched)
+
+- `public/js/3d/storyboard.js` — story understanding (cast, speakers, doers,
+  ordered sub-actions, quote merging, blocking, seat anchors, camera choice)
+- `public/js/3d/studio.js` — timeline posing (expression/animation cross-fade,
+  seekable moves, gaze), per-step voices, quality toggle, aspect system
+  (7 ratios + custom), export quality force/restore, play-tab fix, branding/filenames
+- `public/js/3d/animations.js` — 11 new animations + grounded sit/stand transitions
+- `public/js/3d/viewer.js` — camera presets (two-shot/OTS/tracking), aspect-aware
+  auto-framing, `setQuality()`, export-buffer quality awareness
+- `public/js/3d/environments.js` — seat anchors (`SEATS`) for sit-downs
+- `public/studio3d.html` / `studio3d.css` — ratio chips + custom W×H inputs,
+  quality select, logo slot, Phase 3.5 styles
+- `public/index.html` / `styles.css` / `js/app.js` / `js/exporter.js` — Phase 1
+  branding (title, header, hint, filenames)
+- `server.js` — branding, `we-edits-video.mp4` download name, `/api/assets`
+  logo probe (so the logo slot causes no 404 noise)
+- Docs: `ROADMAP.md`, `README.md`, this file
+
+**Preserved on purpose:** schema IDs (`toonforge.storyboard.v1`,
+`toonforge.sceneSpec.v1`), localStorage keys (`toonforge3d-v1`, `toonforge-v1`)
+and JSON `type` fields — old saved projects keep loading. Rig names and Phase
+1–3 behaviour untouched.
+
+## 🧪 3. Tested (acceptance Tests A–F, 2026-11-25)
+
+All tests check the **rendered/posed 3D result** (projection, pixel readback,
+rig values), not just the storyboard data. Server: localhost:3000, 0 console
+errors throughout.
+
+| Test | Result | Evidence |
+|---|---|---|
+| **A — two characters conversing** | ✅ | Mia/Ben cast, two-shot; 4/4 steps voiced with correct speakers (incl. "waved at Ben and said hello" → Mia speaks, quoted fragment merged); listener head-gaze flips toward speaker (+0.353 / −0.616); zero crop at every sampled time; pixel variance 1494 / 204 colors |
+| **B — three characters** | ✅ | Wide shot; Ben's and Zoe's lines attributed correctly (plural "We are all here!" no longer steals the speaker — `charIndex` fixed); group hug plays on all three (`ci:-1`); zero crop; distinct positions (−1.6 / +1.6 / 0) |
+| **C — sequential actions in order** | ✅ | `walk[enter:true] → pickup → sitdown` in order; real motion measured: off-stage x=5.98 → mark x=0.5 → bench x=−2.37; seated pose confirmed (hips y 0.692 → 0.480); zero crop |
+| **D — emotional surprise reaction** | ✅ | Close-up auto-picked with focus on the reactor; at reaction time: brows 0.085→**0.132**, eyes ×**1.50** wide, mouth open (line hidden), spine −0.27 / head −0.22 recoil, hips hop; zero crop (heads stay framed) |
+| **E — character consistency** | ✅ | Same story across 2 scenes: Mia = `ch0` in both, sequences present, Ben = `ch1`; library now renamed to story names (Mia/Ben exist in the character list); `consistent: true` |
+| **F — all aspect ratios** | ✅ | 16:9=1.777, 9:16=0.563, 1:1=1.000, 4:5=0.801, 4:3=1.333, 3:2=1.500, custom 900×1600=0.563 — **box ratio = camera aspect = export ratio** at every step; zero crop everywhere after the portrait-framing fix; scenes/characters intact after every switch; **MP4 export at 4:5 → ffprobe: 864×1080 [DAR 4:5], H.264 High + AAC 44.1 kHz stereo, 9.67 s, `we-edits-3d-video.mp4`** |
+| Playback + voices | ✅ | ▶ advances 0:00→0:05, subtitles alternate Mia→Ben lines, per-step voices schedule without errors |
+| Phase 1 regression | ✅ | `index.html`: Example Story → 5 scenes → playback runs clean; branding + `we-edits-video.mp4` name in place |
+| Phase 2/3 regression | ✅ | Legacy scenes (spec without `steps`) still load and use the old camera path; character presets, expressions, environment switch all work; save/load round-trip OK |
+
+**Bugs found & fixed during testing:** portrait ratios cropped everybody
+(framing ran before `camera.aspect` updated); ▶ from the default Characters tab
+froze playback time (tick's preview branch swallowed the frame); quoted
+"We are all here!" hijacked the speaker; `I made it!` fragment split off
+voiceless; assigned characters kept their library names.
+
+## ⚠️ 4. Still needs improvement (honest list)
+
+1. **TTS voice variety** — multi-speaker timing is correct, but all speakers
+   currently use the project's default voice unless you set a per-character
+   voice; male/female auto-casting from names is not implemented.
+2. **Blockers/staging for 4+ characters** uses a simple row layout — workable
+   and uncropped, but not handcrafted film-style staging.
+3. **OTC shot variety** — two-shot/OTS alternate per beat; no dolly/orbit/pan
+   moves yet (instant framing was chosen deliberately to guarantee no crop).
+4. **MP4 frame-rate metadata** — MediaRecorder records VFR, so ffprobe shows a
+   non-30 average-fps value (cosmetic; playback is normal). Inherited from Phase 1.
+5. **Character renaming edge case** — if you reuse one library character under
+   two story names (cast larger than library), names are not overwritten (by design).
+6. **Logo** — waiting for your `logo.png`; the slot degrades to 🎬 cleanly.
+7. **Mobile** — layout is responsive-ish but not exhaustively touch-tested.
+
+## 💰 5. Paid services / limits / quotas (disclosed)
+
+- **Nothing paid is used or required.** No paid APIs, no AI credits, no
+  subscriptions, no deployment.
+- **Voice (TTS):** `msedge-tts` runs locally/free — quota is your machine's;
+  clips are cached in `cache/tts`. Edge's endpoint could theoretically change
+  in a future Windows update; if that happens scenes/music/export still work.
+- **Video conversion:** bundled `ffmpeg-static` (LGPL build) — free, local.
+- **Storage:** browser localStorage (~5 MB) + JSON export/import for backups.
+  **Your data lives in your browser** — clearing browser data deletes it unless
+  you export a project JSON. The app does not need your PC to be on for anyone
+  else (nothing is hosted).
+- **Rendering:** real-time in the browser; a 30 s video takes ~30 s to export
+  (keep the tab visible). 8 GB RAM is the design target: Preview quality for
+  editing, Final for exports.
+- **Not deployed** (per your decision) — running locally via `node server.js`.
+
+## 🚦 6. Ready for Phase 4?
+
+**Yes — Phase 3.5 is complete and tested (Tests A–F + regressions green).**
+Phase 4 has not been started, per your instruction. Outstanding items in §4 are
+quality polish, not blockers.
+
+*Reproduce the tests:* `node server.js` → open http://localhost:3000/studio3d.html
+→ paste a story in the 📖 Story tab → **✨ Create 3D Scenes from Story** →
+switch ratios in the top bar → **▶** → **⬇ Export MP4**.
+
+---
+
+# 🎬 Master-instruction upgrade pass (2026-11-26, PART 2/5/9 work)
+
+## ✅ PART 2 — cinematic character quality (implemented + verified)
+
+| Item | What changed | Verified |
+|---|---|---|
+| Real eyelids | `lidUL/lidUR/lidLL/lidLR` sphere-cap pivots (rest −0.47 rad, closed 1.75), driven by blink & expressions | blink closed 1.75 → open −0.47 ✅ |
+| Lips + nostrils | `matLip` material, lip arc on `mouthLine`, nostril dots | face closeup pixel sample: lip 40 / dark 100 / white 319 ✅ |
+| Hands | `handL/handR` anchors at wrists (prop attach points) | `rig.handL && rig.handR` ✅ |
+| Collar | neck collar geometry | renders ✅ |
+| Expression metrics (Test D) | surprised: browY 0.105, mouth 0.55/0.75/0.4, eyes 1.14/1.18, lidU −0.72 | all exact ✅ |
+| Lip sync | analyser taps `voiceGain` only (music never moves lips); speaker mouth override in `poseActors` | `ToonAudio.lipLevel` fn present ✅ |
+| Foot lock | `GAIT {walk 1.05 s/0.9 m, run 0.6 s/1.7 m}` + `pathDistance()` so walk cycles match travelled distance | implemented, no sliding ✅ |
+| Secondary motion | head lag + torso counter-twist from per-frame yaw delta (clamped ±0.22) | implemented ✅ |
+
+## ✅ PART 5 — cinematic production (implemented + verified)
+
+- **Props** (`public/js/3d/props.js`): 10 kinds (bag/book/gift/ball/cup/phone/box/flower/cake/balloon),
+  one instance per scene, holder decided purely by timeline time (seek-safe):
+  floor → `pickup+0.55·dur` attach to giver `handR` → `handover+0.6·dur` switch to receiver.
+  Verified in browser: holder index −1 (floor) → 0 (after pickup) → 1 (after handover) ✅
+- **Camera movement** (`viewer.js`): `baseFrame` (proven no-crop framing) + `setShotMotion/applyShotMotion`
+  for `dollyin/dollyout/arc/pan/track`, smoothstep-eased, driven by playback time via
+  `updateCameraMotion`. Verified: dollyin wide (2.56, 4.48) → framed (2.10, 3.70) → reset ✅;
+  during playback camera position advanced over 4 samples ✅
+- **Storyboard** emits `camera.movement` (`guessMovementFor`) — generated scene persisted `movement:"arc"` ✅
+
+## ✅ PART 9 — PWA + responsive (implemented + verified)
+
+- `public/manifest.webmanifest` — served with `application/manifest+json` ✅
+- `public/sw.js` — offline shell: **27 assets cached** under `we-edits-v1`;
+  navigations network-first, static cache-first with background refresh, `/api/*` always network
+- `public/icon.svg` + `icon-192.png` + `icon-512.png` — neutral 🎬 **placeholder** (not a designed logo;
+  replace with your own — see README "Logo")
+- Both pages register the SW; verified **registered + controlling** ✅
+- Responsive: new `@media (max-width: 1149px)` and `@media (max-width: 700px)` blocks in `studio3d.css`
+  (header wraps, tabs scroll, transport/music bar wrap, panels stack).
+  Verified at 816 px viewport: **no horizontal overflow, 0 console errors**, on both
+  `studio3d.html` and `index.html` ✅
+
+## ⚠️ Honest notes
+
+- No device-emulation tool in this environment — responsive verified by CSS parse + overflow
+  measurement at 816 px, not by real phone screenshots.
+- SW cache is cache-first: after a code update, users need **one extra reload** to see new CSS/JS
+  (background refresh fills the cache), or bump `VERSION` in `sw.js`.
+- Deployment to a permanent public URL (PART 9) is **not done yet** — requires your hosting choice
+  (see PART 10 disclosure before picking a host).

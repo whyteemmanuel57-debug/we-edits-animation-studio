@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- PLACEHOLDER icon for WE Edits Animation Studio.
+       This is the neutral 🎬 fallback, NOT a designed logo.
+       Replace this file (and icon-192.png / icon-512.png) with
+       your own logo when you have one — see README "Logo". -->
+  <rect width="512" height="512" rx="96" fill="#12121c"/>
+  <rect x="16" y="16" width="480" height="480" rx="84" fill="url(#g)"/>
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2b2d4a"/>
+      <stop offset="1" stop-color="#12121c"/>
+    </linearGradient>
+  </defs>
+  <text x="256" y="330" font-size="240" text-anchor="middle">🎬</text>
+</svg>

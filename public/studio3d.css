@@ -1,0 +1,450 @@
+/* ============================================================
+   WE Edits Animation Studio 3D — styles on top of the Phase 1 theme (styles.css)
+   ============================================================ */
+
+:root {
+  --accent3d: #7c5cff;
+  --accent3d2: #00d4c8;
+}
+
+/* ---------- header tabs ---------- */
+.tabs {
+  display: flex;
+  gap: 6px;
+  background: rgba(124, 92, 255, .08);
+  padding: 5px;
+  border-radius: 14px;
+}
+.tab {
+  border: 0;
+  background: transparent;
+  padding: 9px 16px;
+  border-radius: 10px;
+  font: inherit;
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--muted, #6b7280);
+  cursor: pointer;
+  transition: all .18s;
+  white-space: nowrap;
+}
+.tab:hover { color: var(--accent3d); }
+.tab.active {
+  background: linear-gradient(135deg, var(--accent3d), var(--accent3d2));
+  color: #fff;
+  box-shadow: 0 4px 14px rgba(124, 92, 255, .35);
+}
+.tab-page.hidden { display: none; }
+
+/* ---------- 3D viewport ---------- */
+.stage-wrap {
+  position: relative;
+  border-radius: 18px;
+  overflow: hidden;
+  background: #14121f;
+  aspect-ratio: 16 / 9;
+  min-height: 260px;
+  /* Phase 3: JS sizes this box to the exact export ratio, so the shared
+     max-height from styles.css must not clamp it (Phase 1 keeps its own). */
+  max-height: none;
+}
+#gl {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: grab;
+}
+#gl:active { cursor: grabbing; }
+.viewport-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  font-size: 12px;
+  color: rgba(255,255,255,.75);
+  background: rgba(10, 8, 20, .55);
+  padding: 5px 12px;
+  border-radius: 999px;
+  pointer-events: none;
+  backdrop-filter: blur(4px);
+  transition: opacity .6s;
+}
+.viewport-hint.faded { opacity: 0; }
+.stage-badge {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  background: rgba(10, 8, 20, .6);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 6px 13px;
+  border-radius: 999px;
+  pointer-events: none;
+  backdrop-filter: blur(4px);
+}
+.sub-overlay {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  max-width: 88%;
+  text-align: center;
+  font-size: clamp(13px, 2.2vw, 20px);
+  font-weight: 600;
+  color: #fff;
+  background: rgba(8, 6, 16, .68);
+  padding: 7px 18px;
+  border-radius: 12px;
+  pointer-events: none;
+  line-height: 1.35;
+  text-shadow: 0 1px 3px rgba(0,0,0,.6);
+}
+.sub-overlay.hidden { display: none; }
+
+/* ---------- io buttons row ---------- */
+.io-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+.io-row .btn { flex: 1; }
+.hidden { display: none !important; }
+
+/* ---------- character library cards ---------- */
+.char-card {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 11px;
+  border-radius: 14px;
+  border: 2px solid transparent;
+  background: rgba(124, 92, 255, .06);
+  cursor: pointer;
+  transition: all .15s;
+  margin-bottom: 8px;
+}
+.char-card:hover { background: rgba(124, 92, 255, .13); transform: translateX(2px); }
+.char-card.active {
+  border-color: var(--accent3d);
+  background: rgba(124, 92, 255, .16);
+  box-shadow: 0 4px 14px rgba(124, 92, 255, .2);
+}
+.char-card .avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  font-size: 22px;
+  box-shadow: inset 0 -3px 8px rgba(0,0,0,.18);
+}
+.char-card .meta { min-width: 0; flex: 1; }
+.char-card .meta strong { display: block; font-size: 14px; }
+.char-card .meta small { color: var(--muted, #8b8fa3); font-size: 12px; }
+.char-card .mini-badge {
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(0, 212, 200, .18);
+  color: #06b6a8;
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+.char-card .del {
+  border: 0;
+  background: transparent;
+  font-size: 15px;
+  cursor: pointer;
+  opacity: .45;
+  padding: 4px;
+}
+.char-card .del:hover { opacity: 1; }
+
+/* ---------- editors ---------- */
+.editor-body { overflow-y: auto; padding-right: 4px; }
+.field { margin-bottom: 13px; }
+.field > label {
+  display: block;
+  font-size: 12px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  color: var(--muted, #8b8fa3);
+  margin-bottom: 6px;
+}
+.field input[type="text"],
+.field input[type="number"],
+.field textarea,
+.field select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1.5px solid rgba(124, 92, 255, .25);
+  background: rgba(255,255,255,.75);
+  font: inherit;
+  font-size: 14px;
+  color: inherit;
+}
+.field textarea { min-height: 74px; resize: vertical; }
+.field input:focus, .field textarea:focus, .field select:focus {
+  outline: none;
+  border-color: var(--accent3d);
+  box-shadow: 0 0 0 3px rgba(124, 92, 255, .18);
+}
+.field .row { display: flex; gap: 9px; }
+.field .row > * { flex: 1; }
+
+/* swatch color pickers */
+.swatches { display: flex; flex-wrap: wrap; gap: 7px; }
+.swatch {
+  width: 27px;
+  height: 27px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(255,255,255,.9);
+  box-shadow: 0 1px 5px rgba(0,0,0,.28);
+  cursor: pointer;
+  padding: 0;
+  transition: transform .12s;
+}
+.swatch:hover { transform: scale(1.16); }
+.swatch.active {
+  outline: 3px solid var(--accent3d);
+  outline-offset: 2px;
+  transform: scale(1.08);
+}
+
+/* chips (backgrounds, cameras, animations, instances) */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  border: 1.5px solid rgba(124, 92, 255, .28);
+  background: rgba(124, 92, 255, .07);
+  color: inherit;
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all .13s;
+}
+.chip:hover { background: rgba(124, 92, 255, .16); }
+.chip.active {
+  background: linear-gradient(135deg, var(--accent3d), var(--accent3d2));
+  color: #fff;
+  border-color: transparent;
+}
+
+/* instance rows in the scene editor */
+.inst-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 11px;
+  background: rgba(124, 92, 255, .07);
+  border: 1.5px solid transparent;
+  margin-bottom: 7px;
+  cursor: pointer;
+}
+.inst-row.active { border-color: var(--accent3d); background: rgba(124, 92, 255, .15); }
+.inst-row .dot { width: 18px; height: 18px; border-radius: 50%; flex: 0 0 auto; box-shadow: inset 0 -2px 5px rgba(0,0,0,.25); }
+.inst-row span { flex: 1; font-size: 13.5px; font-weight: 600; }
+.inst-row .rm { border: 0; background: transparent; cursor: pointer; font-size: 14px; opacity: .5; }
+.inst-row .rm:hover { opacity: 1; }
+
+/* range sliders */
+input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent3d);
+}
+
+/* toggle row inside editor */
+.check-row {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+/* animation preview bar in character editor */
+.anim-bar {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+/* scene cards in the list (reuse scene-card look) */
+.scene-card .thumb-3d {
+  width: 64px;
+  height: 40px;
+  border-radius: 9px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  font-size: 20px;
+  box-shadow: inset 0 -4px 10px rgba(0,0,0,.2);
+}
+
+.howto p { margin: 9px 0; font-size: 14.5px; line-height: 1.5; }
+.howto hr { border: 0; border-top: 1.5px dashed rgba(124,92,255,.3); margin: 14px 0; }
+
+.editor-actions { display: flex; gap: 8px; margin-top: 12px; }
+.editor-actions .btn { flex: 1; }
+
+/* small helper text */
+.mini-hint { font-size: 12px; color: var(--muted, #8b8fa3); margin-top: 5px; line-height: 1.4; }
+
+/* status strip under the viewport when playing */
+.playing-glow { box-shadow: 0 0 0 3px rgba(0, 212, 200, .5); }
+
+/* ============ Phase 3 · storyboard panel ============ */
+.storyboard {
+  margin-top: 14px;
+  border-top: 1.5px dashed rgba(124, 92, 255, .35);
+  padding-top: 10px;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+.sb-head { font-weight: 800; font-size: 13.5px; margin-bottom: 8px; color: #7c5cff; }
+.sb-tip { font-weight: 600; font-size: 11.5px; color: var(--muted, #8b8fa3); }
+.sb-beat {
+  display: flex; gap: 9px; align-items: flex-start;
+  padding: 7px 8px; border-radius: 10px;
+  background: rgba(124, 92, 255, .07);
+  border: 1px solid rgba(124, 92, 255, .14);
+  margin-bottom: 6px;
+}
+.sb-beat .sb-num {
+  flex: 0 0 22px; height: 22px; border-radius: 50%;
+  background: #7c5cff; color: #fff; font-size: 12px; font-weight: 800;
+  display: flex; align-items: center; justify-content: center; margin-top: 1px;
+}
+.sb-beat strong { display: block; font-size: 13px; }
+.sb-beat small { display: block; font-size: 11.5px; color: var(--muted, #8b8fa3); margin-top: 2px; line-height: 1.35; }
+.sb-beat { cursor: pointer; transition: transform .12s, border-color .15s, background .15s; }
+.sb-beat:hover { transform: translateX(3px); border-color: rgba(124, 92, 255, .45); }
+.sb-beat.active { background: rgba(124, 92, 255, .16); border-color: #7c5cff; }
+
+/* ============ Phase 3 · export aspect-ratio selector ============ */
+.ratio-pick {
+  display: flex; gap: 2px; padding: 3px;
+  background: rgba(124, 92, 255, .08);
+  border: 1.5px solid rgba(124, 92, 255, .25);
+  border-radius: 12px;
+}
+.ratio-btn {
+  border: 0; background: transparent; cursor: pointer;
+  color: var(--muted, #6b7086);
+  font: 700 12.5px/1 inherit; padding: 7px 9px; border-radius: 9px;
+  transition: background .15s, color .15s, box-shadow .15s;
+  white-space: nowrap;
+}
+.ratio-btn:hover { color: #7c5cff; }
+.ratio-btn.active {
+  background: linear-gradient(135deg, #7c5cff, #00d4c8);
+  color: #fff; box-shadow: 0 3px 10px rgba(124, 92, 255, .35);
+}
+.ratio-btn:disabled { opacity: .45; cursor: not-allowed; }
+
+/* export modal preview follows the chosen ratio (never stretched) */
+.export-preview {
+  aspect-ratio: var(--export-ratio, 16 / 9);
+  width: min(100%, calc(44vh * var(--export-fit, 1.7778)));
+  margin: 0 auto 16px;
+}
+
+/* ============ Phase 3.5 · more ratios + custom W×H + quality ============
+   The topbar must stay 64px tall (.layout height depends on it), so the
+   ratio picker shrinks and scrolls horizontally instead of wrapping. */
+.ratio-pick { flex: 0 1 auto; min-width: 0; max-width: 46vw; overflow-x: auto; }
+.ratio-pick::-webkit-scrollbar { height: 4px; }
+.ratio-pick::-webkit-scrollbar-thumb { background: rgba(124, 92, 255, .35); border-radius: 4px; }
+.ratio-pick::-webkit-scrollbar-track { background: transparent; }
+.ratio-btn { padding: 6px 7px; font-size: 11.5px; }
+.ratio-custom {
+  display: inline-flex; align-items: center; gap: 3px;
+  padding-left: 5px; margin-left: 2px;
+  border-left: 1.5px solid rgba(124, 92, 255, .25);
+}
+.ratio-custom input {
+  width: 52px; padding: 5px 3px; border-radius: 8px;
+  border: 1.5px solid rgba(124, 92, 255, .25);
+  background: rgba(255, 255, 255, .7); color: var(--ink, #22203a);
+  font: 700 11.5px/1 inherit; text-align: center;
+}
+.ratio-custom input:focus { outline: none; border-color: #7c5cff; }
+.ratio-custom input::-webkit-outer-spin-button,
+.ratio-custom input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.ratio-custom input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+.ratio-custom b { color: var(--muted, #6b7086); font-size: 11px; }
+
+/* quality selector (Preview / Final) inside the music bar */
+.quality-pick { display: inline-flex; align-items: center; gap: 6px; }
+.quality-pick em { font-style: normal; font-weight: 700; color: var(--ink-soft, #6b7086); font-size: 13px; }
+
+/* user-supplied logo (logo.png) — sized inside the brand slot */
+.brand-logo img { height: 32px; width: auto; display: block; border-radius: 8px; }
+
+/* ============================================================
+   Responsive (PART 9) — desktop ≥1150px is the base layout above.
+   Below 1150px styles.css already stacks .layout into one column;
+   these rules adapt the 3D studio chrome to tablet + phone.
+   ============================================================ */
+
+/* ---- tablet / small laptop: 900–1149px ---- */
+@media (max-width: 1149px) {
+  /* header wraps: brand+tabs on row 1, actions on row 2 */
+  .topbar {
+    height: auto;
+    min-height: 64px;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 14px;
+  }
+  .tabs { order: 3; width: 100%; justify-content: center; }
+  .top-actions { flex-wrap: wrap; justify-content: flex-end; }
+  .ratio-pick { max-width: 100%; }
+
+  /* the stacked layout no longer needs viewport-height panels */
+  .layout { height: auto; padding: 12px 14px 18px; }
+  .panel { max-height: none; }
+  .scene-list, .editor-body { max-height: 340px; }
+
+  /* keep the stage big enough to work with */
+  .stage-wrap { min-height: 300px; }
+}
+
+/* ---- phone: ≤700px ---- */
+@media (max-width: 700px) {
+  .topbar { padding: 8px 10px; }
+  .brand strong { font-size: 16px; }
+  .brand small { font-size: 10px; }
+  .top-actions { width: 100%; justify-content: stretch; }
+  .top-actions .btn { flex: 1; padding: 9px 10px; font-size: 13px; }
+  .tabs { overflow-x: auto; justify-content: flex-start; }
+  .tab { padding: 8px 12px; font-size: 13px; }
+
+  .layout { padding: 10px; gap: 12px; }
+  .stage-wrap { min-height: 220px; border-radius: 14px; }
+
+  /* transport: scrubber gets its own line under the buttons */
+  .player-controls { flex-wrap: wrap; row-gap: 8px; }
+  .player-controls .scrubber { order: 9; flex-basis: 100%; }
+  .player-controls .time { font-size: 12px; }
+
+  /* music bar wraps instead of overflowing */
+  .music-bar { flex-wrap: wrap; row-gap: 8px; }
+  .music-bar .music-label { flex-basis: 100%; }
+
+  /* ratio picker: horizontal scroll, smaller inputs */
+  .ratio-pick { max-width: 100%; }
+  .ratio-custom input { width: 46px; }
+
+  .sub-overlay { font-size: 13px; max-width: 94%; }
+  .viewport-hint { display: none; } /* no hover on touch */
+}

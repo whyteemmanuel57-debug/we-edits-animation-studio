@@ -1,0 +1,25 @@
+# WE Edits Animation Studio — Render free-tier blueprint
+# https://render.com/docs/blueprint-spec
+#
+# Honest limits of the Free instance type (see README → Deployment):
+#   - 512 MB RAM, shared CPU
+#   - sleeps after ~15 min without traffic; first request after sleep
+#     takes 30–60 s to wake
+#   - fine for 1 person editing; not for a crowd at once
+services:
+  - type: web
+    name: we-edits-animation-studio
+    runtime: node
+    plan: free
+    # build: install dependencies (ffmpeg-static fetches the Linux binary)
+    buildCommand: npm install
+    # run: the Express server (uses process.env.PORT automatically)
+    startCommand: npm start
+    healthCheckPath: /studio3d.html
+    envVars:
+      - key: NODE_ENV
+        value: production
+    disk:
+      name: we-edits-data
+      mountPath: /var/data
+      sizeGB: 1

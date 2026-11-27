@@ -1,0 +1,1984 @@
+/* ============================================================
+   WE Edits Animation Studio · studio.js — the main application
+   ------------------------------------------------------------
+   Connects: tabs, character library & customizer, scene
+   composer, story → scenes, playback, music, subtitles,
+   MP4 export and local storage.
+
+   Keeps a single 3D viewer alive for everything (light on RAM).
+   ============================================================ */
+import {
+  buildCharacter, defaultParams, PRESETS,
+  SKIN_TONES, HAIR_COLORS, HAIR_STYLES, EYE_COLORS, TOP_COLORS, BOTTOM_COLORS,
+  SHOE_COLORS, BODY_TYPES, AGES, EXPRESSIONS
+} from './character.js';
+import { ANIMATION_LIST, applyAnimation, blendAnimation, ONE_SHOT } from './animations.js';
+import { ENVIRONMENTS, ENV_BG } from './environments.js';
+import { createViewer, CAMERA_PRESETS } from './viewer.js';
+import { storyToStoryboard, buildScenesFromStoryboard, normalizeScene } from './storyboard.js';
+import { makeProp, holdOf } from './props.js';
+
+const $ = (id) => document.getElementById(id);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const uid = () => 'x' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const ToonSplit = window.ToonSplit;
+const ToonAudio = window.ToonAudio;
+
+const LS_KEY = 'toonforge3d-v1';
+const DEFAULT_MUSIC = { track: 'happy', volume: 0.55, on: true };
+const VOICE_DEFAULT = 'en-US-AriaNeural';
+
+/* ============================================================
+   state
+   ============================================================ */
+let state = {
+  characters: PRESETS.map((p, i) => ({
+    id: 'ch' + i,
+    name: p.name,
+    params: defaultParams(p.params)
+  })),
+  scenes: [],
+  music: { ...DEFAULT_MUSIC },
+  subtitles: true,
+  aspect: '16:9',   /* Phase 3/3.5: 16:9 | 9:16 | 1:1 | 4:5 | 4:3 | 3:2 | custom */
+  aspectCustom: { w: 1024, h: 1024 },   /* Phase 3.5: custom W×H ratio */
+  quality: 'preview',                   /* Phase 3.5: preview | final render quality */
+  story: ''
+};
+
+let tab = 'characters';
+let selCharId = state.characters[0].id;
+let selSceneId = null;
+let selInst = 0;
+let previewAnim = 'idle';
+let previewT = 0;
+let VOICES = [{ id: VOICE_DEFAULT, label: 'Aria · US female' }];
+
+/* playback */
+let playing = false;
+let time = 0;
+let curIdx = -1;
+let exportMode = false;
+let cancelExport = false;
+
+/* ============================================================
+   storage
+   ============================================================ */
+let saveTimer = null;
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      state.story = $('storyInput').value;
+      localStorage.setItem(LS_KEY, JSON.stringify(state));
+    } catch (e) { /* quota — ignore */ }
+  }, 350);
+}
+function load() {
+  try {
+    const raw = localStorage.getItem(LS_KEY);
+    if (!raw) return false;
+    const p = JSON.parse(raw);
+    if (p && Array.isArray(p.characters) && p.characters.length) {
+      state = Object.assign(state, p);
+      state.music = Object.assign({ ...DEFAULT_MUSIC }, p.music || {});
+      if (!Array.isArray(state.scenes)) state.scenes = [];
+      state.scenes.forEach(normalizeScene); /* migrate Phase-2 scenes → sceneSpec v1 */
+      if (state.story) $('storyInput').value = state.story;
+      if (!state.characters.find(c => c.id === selCharId)) selCharId = state.characters[0].id;
+      if (state.scenes.length) selSceneId = state.scenes[0].id;
+      return true;
+    }
+  } catch (e) {}
+  return false;
+}
+
+/* ============================================================
+   helpers
+   ============================================================ */
+function toast(msg, kind) {
+  const el = document.createElement('div');
+  el.className = 'toast' + (kind ? ' ' + kind : '');
+  el.textContent = msg;
+  $('toasts').appendChild(el);
+  setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .4s'; }, 2600);
+  setTimeout(() => el.remove(), 3100);
+}
+const getChar = (id) => state.characters.find(c => c.id === id);
+const getScene = (id) => state.scenes.find(s => s.id === id);
+const sceneDur = (s) => Math.max(1, s.duration || 5);
+function totalDuration() { return state.scenes.reduce((a, s) => a + sceneDur(s), 0); }
+function startOf(i) {
+  let a = 0;
+  for (let k = 0; k < i; k++) a += sceneDur(state.scenes[k]);
+  return a;
+}
+function sceneAt(t) {
+  let acc = 0;
+  for (let i = 0; i < state.scenes.length; i++) {
+    const d = sceneDur(state.scenes[i]);
+    if (t < acc + d || i === state.scenes.length - 1) {
+      return { index: i, local: clamp(t - acc, 0, d), start: acc };
+    }
+    acc += d;
+  }
+  return { index: 0, local: 0, start: 0 };
+}
+function fmt(t) {
+  t = Math.max(0, t);
+  return Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0');
+}
+const hexOf = (list, id, fb) => { const m = list.find(x => x.id === id); return m ? m.hex : fb; };
+
+/* ============================================================
+   viewer
+   ============================================================ */
+const viewer = createViewer($('gl'));
+viewer.onFrame = tick;
+
+let charActor = null;              // { group, rig, applyExpression, dispose }
+let sceneActors = [];              // [{ inst, actor }]
+let hintFaded = false;
+viewer.controls.addEventListener('start', () => {
+  if (!hintFaded) { hintFaded = true; $('viewportHint').classList.add('faded'); }
+});
+
+function disposeSceneActors() {
+  sceneActors.forEach(a => { try { a.actor.dispose(); } catch (e) {} });
+  sceneActors = [];
+  disposeSceneProps();
+}
+
+/* ============================================================
+   Phase 5 · Test 3 — 3D PROPS (pickup / carry / hand over)
+   One prop instance per kind per scene. Its holder is decided
+   purely by time (seek-safe): rest on floor → pickup mid-bend
+   → rides the giver's handR → handover mid-extend → receiver.
+   ============================================================ */
+let sceneProps = [];   // [{ kind, group, giver, receiver, pickupT, handoverT, rest:{x,z}, holder }]
+
+function disposeSceneProps() {
+  sceneProps.forEach((p) => {
+    try { if (p.group.parent) p.group.parent.remove(p.group); } catch (e) {}
+    try { p.group.traverse((o) => { if (o.geometry) o.geometry.dispose(); }); } catch (e) {}
+  });
+  sceneProps = [];
+}
+
+function buildSceneProps(scene) {
+  disposeSceneProps();
+  const steps = sceneSteps(scene);
+  if (!steps) return;
+  const byKind = new Map();
+  steps.forEach((st) => {
+    if (!st.prop || st.charIndex < 0) return;
+    if (!byKind.has(st.prop)) byKind.set(st.prop, { kind: st.prop, pickup: null, handover: null });
+    const rec = byKind.get(st.prop);
+    if (st.action === 'pickup' && rec.pickup == null) rec.pickup = st;
+    if (st.action === 'handover' && rec.handover == null) rec.handover = st;
+  });
+  byKind.forEach((rec) => {
+    const giver = rec.pickup ? rec.pickup.charIndex
+                : rec.handover ? rec.handover.charIndex : -1;
+    if (giver < 0 || !sceneActors[giver]) return;
+    /* receiver = somebody else on stage (the listener) */
+    let receiver = -1;
+    if (rec.handover) {
+      receiver = sceneActors.findIndex((_, i) => i !== giver);
+    }
+    const g = makeProp(rec.kind);
+    const inst = scene.chars[giver] || {};
+    const yaw = ((inst.yaw || 0) * Math.PI) / 180;
+    /* rest spot: half a step in front of the person who picks it up */
+    const rest = { x: (inst.x || 0) + Math.sin(yaw) * 0.55, z: (inst.z || 0) + Math.cos(yaw) * 0.55 };
+    g.position.set(rest.x, 0, rest.z);
+    viewer.scene.add(g);
+    sceneProps.push({
+      kind: rec.kind, group: g, giver, receiver,
+      pickupT: rec.pickup ? rec.pickup.start + rec.pickup.dur * 0.55 : Infinity,
+      handoverT: rec.handover ? rec.handover.start + rec.handover.dur * 0.6 : Infinity,
+      rest, holder: -1
+    });
+  });
+}
+
+function updateSceneProps(t) {
+  sceneProps.forEach((p) => {
+    let holder = -1;
+    if (t >= p.pickupT) holder = p.giver;
+    if (t >= p.handoverT && p.receiver >= 0) holder = p.receiver;
+    if (holder >= 0 && sceneActors[holder]) {
+      const rig = sceneActors[holder].actor.rig;
+      if (p.holder !== holder && rig.handR) {
+        rig.handR.add(p.group);
+        const h = holdOf(p.kind);
+        p.group.position.set(h.pos[0], h.pos[1], h.pos[2]);
+        p.group.rotation.set(h.rot[0], h.rot[1], h.rot[2]);
+        p.holder = holder;
+      }
+    } else if (p.holder !== -1) {
+      /* released before anybody caught it → put it back on the floor */
+      viewer.scene.add(p.group);
+      p.group.position.set(p.rest.x, 0, p.rest.z);
+      p.group.rotation.set(0, 0, 0);
+      p.holder = -1;
+    }
+  });
+}
+
+/* ---- characters tab view ---- */
+function showSelectedCharacter() {
+  viewer.clearActors();
+  disposeSceneActors();
+  if (charActor) { try { charActor.dispose(); } catch (e) {} charActor = null; }
+  const c = getChar(selCharId);
+  if (!c) return;
+  charActor = buildCharacter(c.params);
+  charActor.group.position.set(0, 0, 0);
+  viewer.addActor(charActor.group);
+  viewer.setEnvironment('studio');
+  viewer.setSpin(true);
+  viewer.goToCamera('threequarter', true);
+  $('stageBadge').textContent = '👤 ' + c.name;
+  previewT = 0;
+}
+
+/* ---- scenes tab view ---- */
+function buildSceneView(scene) {
+  viewer.clearActors();
+  disposeSceneActors();
+  if (charActor) { try { charActor.dispose(); } catch (e) {} charActor = null; }
+  viewer.setSpin(false);
+  if (!scene) {
+    viewer.setEnvironment('studio');
+    $('stageBadge').textContent = '🎬 No scene selected';
+    return;
+  }
+  /* Phase 3: the renderer reads the scene spec (environment +
+     time-of-day lighting) when present, legacy fields otherwise */
+  const tod = (scene.spec && scene.spec.environment && scene.spec.environment.timeOfDay) || 'day';
+  viewer.setEnvironment(scene.environment || 'studio', tod);
+  (scene.chars || []).forEach((inst) => {
+    const ch = getChar(inst.charId) || state.characters[0];
+    if (!ch) return;
+    const actor = buildCharacter(ch.params);
+    placeActor(actor, inst);
+    viewer.addActor(actor.group);
+    sceneActors.push({ inst, actor });
+  });
+  buildSceneProps(scene);           /* Phase 5 · Test 3 — real 3D props */
+  poseActors(scene, 1.15);          // nice static pose while editing
+  /* Phase 3.5: story-generated scenes auto-frame the whole cast
+     (initial marks + every move target) so nobody is cropped;
+     Phase-3 scenes keep their original preset camera behaviour. */
+  if (hasTimeline(scene)) frameSceneCamera(scene, true);
+  else viewer.goToCamera(scene.camera, true);
+  $('stageBadge').textContent = '🎬 ' + scene.name;
+  viewer.invalidate();
+}
+function placeActor(actor, inst) {
+  actor.group.position.set(inst.x || 0, inst.dy || 0, inst.z || 0);
+  actor.group.rotation.y = ((inst.yaw || 0) * Math.PI) / 180;
+  actor.group.scale.setScalar(inst.scale || 1);
+}
+
+/* Phase 3.5 — does this scene carry an ordered step timeline? */
+const hasTimeline = (sc) => !!(sc && sc.spec && Array.isArray(sc.spec.steps) && sc.spec.steps.length);
+
+/* steps of the scene, or null for Phase-2/3 legacy scenes */
+function sceneSteps(sc) { return hasTimeline(sc) ? sc.spec.steps : null; }
+
+/* per-actor step record (action/expression/move), 1:1 with steps */
+function stepFor(inst, steps, i, k) {
+  const st = steps[i];
+  if (inst.sequence && inst.sequence.length === steps.length) return inst.sequence[i];
+  const mine = st.charIndex === k || st.charIndex < 0;
+  return {
+    action: mine ? st.action : (st.speaker ? 'listen' : 'idle'),
+    expression: st.expression,
+    move: mine && st.move ? st.move : null,
+    face: mine && st.face != null ? st.face : null
+  };
+}
+
+/* ============================================================
+   Phase 3.5 · CAMERA — frame the whole scene without cropping
+   All initial positions AND every move target (enter / sit-down
+   / stand-up) go into the framing bounds, so a character walking
+   to their mark is never left outside the shot.
+   ============================================================ */
+function scenePathActors(scene) {
+  const list = (scene.chars || []).map(c => ({
+    x: c.x || 0, z: c.z || 0, yaw: c.yaw || 0, scale: c.scale || 1
+  }));
+  const steps = sceneSteps(scene);
+  if (steps) {
+    (scene.spec.actors || []).forEach((a, k) => {
+      const seq = Array.isArray(a.sequence) ? a.sequence : null;
+      steps.forEach((st, i) => {
+        const rec = seq && seq.length === steps.length ? seq[i] : null;
+        const mv = rec ? rec.move : (st.charIndex === k || st.charIndex < 0 ? st.move : null);
+        if (mv && typeof mv.x === 'number') {
+          const t = a.transform || {};
+          list.push({ x: mv.x, z: mv.z || 0, yaw: t.yaw || 0, scale: t.scale || 1 });
+        }
+      });
+    });
+  }
+  return list;
+}
+function frameSceneCamera(scene, instant) {
+  const shot = (scene.spec && scene.spec.camera && scene.spec.camera.shot) || scene.camera || 'threequarter';
+  const list = scenePathActors(scene);
+  const focus = (scene.spec && scene.spec.camera && scene.spec.camera.focus) || 0;
+  let ordered = list;
+  if ((shot === 'closeup' || shot === 'ots') && list.length > 1) {
+    const f = clamp(focus, 0, list.length - 1);
+    const steps = sceneSteps(scene) || [];
+    const spStep = steps.find(s => s.speaker);
+    const spIdx = spStep && spStep.charIndex >= 0 ? spStep.charIndex : -1;
+    /* closeup: framed actor first · ots: shoulder (focus) then speaker */
+    const second = (shot === 'ots' && spIdx >= 0 && spIdx !== f) ? spIdx : -1;
+    ordered = [list[f]]
+      .concat(second >= 0 ? [list[second]] : [])
+      .concat(list.filter((_, i) => i !== f && i !== second));
+  }
+  viewer.goToFrame(shot, ordered, instant !== false);
+}
+
+/* ============================================================
+   Phase 5 · CAMERA MOVEMENT during playback
+   Progress = scene local time ÷ scene duration. 'track' derives
+   its lateral metres from how far the focus actor has moved, so
+   the camera trucks alongside them. Static while editing.
+   ============================================================ */
+function updateCameraMotion(scene, local) {
+  const spec = scene.spec;
+  const mv = (spec && spec.camera && spec.camera.movement) || 'static';
+  if (mv === 'static' || !viewer.setShotMotion) { viewer.setShotMotion && viewer.setShotMotion('static'); return; }
+  const dur = Math.max(0.5, (spec.timing && spec.timing.duration) || scene.duration || 5);
+  const p = clamp(local / dur, 0, 1);
+  let lateral = 0;
+  if (mv === 'track') {
+    const focus = clamp((spec.camera.focus) || 0, 0, Math.max(0, scene.chars.length - 1));
+    const inst = scene.chars[focus];
+    const steps = sceneSteps(scene);
+    if (inst && steps) {
+      const t0 = evalTransform(inst, steps, focus, 0);
+      const t1 = evalTransform(inst, steps, focus, local);
+      lateral = clamp((t1.x - t0.x) * 0.55, -1.1, 1.1);
+    }
+  }
+  viewer.setShotMotion(mv, p, lateral);
+}
+
+/* ============================================================
+   Phase 3.5 · POSE — the timeline drives every actor
+   For each frame: which step are we in → that step's expression,
+   animation (cross-faded over 0.4 s so nothing snaps), position/
+   yaw along the step's move path, and a head turn toward whoever
+   is speaking. Legacy scenes keep the old static behaviour.
+   ============================================================ */
+const smooth01 = (v) => { v = clamp(v, 0, 1); return v * v * (3 - 2 * v); };
+const lerpN = (a, b, k) => a + (b - a) * k;
+
+/* ============================================================
+   Phase 4 · FOOT LOCK — how far has this actor travelled?
+   Mirrors evalTransform's move walk exactly, so the gait phase
+   can be driven by DISTANCE instead of clock time (the old
+   time-based gait made feet slide whenever the path eased).
+   ============================================================ */
+const GAIT = { walk: { cyc: 1.05, dist: 0.9 }, run: { cyc: 0.6, dist: 1.7 } };
+
+function pathDistance(inst, steps, k, t) {
+  let bx = inst.x || 0, bz = inst.z || 0;
+  let total = 0, partial = null;
+  for (let i = 0; i < steps.length; i++) {
+    const st = steps[i];
+    if (t < st.start) break;
+    const rec = stepFor(inst, steps, i, k);
+    const mv = rec && rec.move;
+    if (mv && typeof mv.x === 'number') {
+      const tx = mv.x, tz = mv.z || 0;
+      const win = Math.max(0.3, st.dur || 1);
+      const seg = Math.hypot(tx - bx, tz - bz);
+      if (t >= st.start + win) { total += seg; bx = tx; bz = tz; }
+      else partial = { seg, p: smooth01((t - st.start) / win) };
+    }
+  }
+  return total + (partial ? partial.seg * partial.p : 0);
+}
+
+function evalTransform(inst, steps, k, t) {
+  /* walk the timeline from the start so any seek lands correctly */
+  let bx = inst.x || 0, by = inst.dy || 0, bz = inst.z || 0, byaw = inst.yaw || 0;
+  let moving = null;
+  for (let i = 0; i < steps.length; i++) {
+    const st = steps[i];
+    if (t < st.start) break;
+    const rec = stepFor(inst, steps, i, k);
+    const mv = rec && rec.move;
+    if (mv && typeof mv.x === 'number') {
+      const to = {
+        x: mv.x, z: mv.z || 0,
+        y: (typeof mv.seatT === 'number') ? mv.seatT - 0.64 : by,
+        yaw: rec.face != null ? rec.face : byaw
+      };
+      const win = Math.max(0.3, st.dur || 1);
+      if (t >= st.start + win) { bx = to.x; by = to.y; bz = to.z; byaw = to.yaw; moving = null; }
+      else moving = { from: { x: bx, y: by, z: bz, yaw: byaw }, to, start: st.start, win };
+    }
+  }
+  if (moving) {
+    const p = smooth01((t - moving.start) / moving.win);
+    return {
+      x: lerpN(moving.from.x, moving.to.x, p),
+      y: lerpN(moving.from.y, moving.to.y, p),
+      z: lerpN(moving.from.z, moving.to.z, p),
+      yaw: lerpN(moving.from.yaw, moving.to.yaw, p)
+    };
+  }
+  return { x: bx, y: by, z: bz, yaw: byaw };
+}
+
+function poseActors(scene, t, timeline) {
+  const steps = sceneSteps(scene);
+  const useTL = timeline && steps;
+  updateSceneProps(t);              /* Phase 5 · Test 3 — prop holder follows time */
+
+  if (!useTL) {
+    /* legacy / editing pose — unchanged Phase 2/3 behaviour */
+    sceneActors.forEach(({ inst, actor }, k) => {
+      actor.applyExpression(actor.rig, inst.expression);
+      applyAnimation(inst.animation || 'idle', actor.rig, t + k * 0.7);
+    });
+    return;
+  }
+
+  /* pass 1 — resolve every actor's transform at time t (for gaze) */
+  const tf = sceneActors.map(({ inst }, k) => evalTransform(inst, steps, k, t));
+
+  /* which step are we in */
+  let idx = 0;
+  for (let i = 0; i < steps.length; i++) if (t >= steps[i].start) idx = i;
+  const st = steps[idx];
+  const prev = idx > 0 ? steps[idx - 1] : null;
+  const local = Math.max(0, t - st.start);
+  const kBlend = prev ? clamp(local / 0.4, 0, 1) : 1;
+
+  /* the speaker of this moment (fall back to the last one seen) */
+  let spIdx = -1;
+  for (let i = 0; i <= idx; i++) {
+    if (steps[i].speaker && steps[i].charIndex >= 0) spIdx = steps[i].charIndex;
+  }
+
+  sceneActors.forEach(({ inst, actor }, k) => {
+    const rec = stepFor(inst, steps, idx, k);
+    const recPrev = prev ? stepFor(inst, steps, idx - 1, k) : null;
+
+    /* expression first — applyExpression runs before animation */
+    actor.applyExpression(actor.rig, rec.expression || inst.expression || 'happy');
+
+    /* animation, cross-faded across the step boundary */
+    const cyc = t + k * 0.7;
+    /* foot lock: walk/run advance by DISTANCE travelled, so feet plant
+       instead of sliding when the path eases in/out */
+    const gaitT = (action) => {
+      const g = GAIT[action];
+      if (!g) return null;
+      const d = pathDistance(inst, steps, k, t);
+      if (d < 0.001) return null;              /* standing still → clock gait */
+      return (d / g.dist) * g.cyc;
+    };
+    const tOf = (action, stepLocal) => {
+      if (ONE_SHOT.has(action)) return stepLocal;
+      return gaitT(action) != null ? gaitT(action) : cyc;
+    };
+    const a = recPrev ? recPrev.action : rec.action;
+    const b = rec.action;
+    if (kBlend < 1 && a !== b) {
+      blendAnimation(a, b, actor.rig,
+        tOf(a, Math.max(0, t - (prev ? prev.start : 0))), tOf(b, local), kBlend);
+    } else {
+      applyAnimation(b, actor.rig, tOf(b, local));
+    }
+
+    /* ---- lip sync: the speaker's mouth follows the real voice level ----
+       Falls back to the animation's built-in mouth when audio is silent
+       (level 0) — e.g. scrubbing without playback. */
+    if (spIdx === k && ToonAudio.lipLevel) {
+      const lvl = ToonAudio.lipLevel();
+      if (lvl > 0.04) {
+        actor.rig.mouthLine.visible = false;
+        actor.rig.mouthOpen.scale.y = 0.12 + lvl * 0.8;
+        actor.rig.mouthOpen.scale.x = 0.62;
+      }
+    }
+
+    /* position / yaw along this actor's move path */
+    const p = tf[k];
+    actor.group.position.set(p.x, p.y, p.z);
+    actor.group.rotation.y = (p.yaw * Math.PI) / 180;
+
+    /* gaze: turn the head toward whoever is speaking */
+    if (spIdx >= 0 && spIdx !== k && tf[spIdx]) {
+      const dx = tf[spIdx].x - p.x;
+      const dz = tf[spIdx].z - p.z;
+      if (dx * dx + dz * dz > 0.05) {
+        const want = Math.atan2(dx, dz);              /* world face direction */
+        const cur = (p.yaw * Math.PI) / 180;
+        let rel = want - cur;
+        rel = Math.atan2(Math.sin(rel), Math.cos(rel)); /* wrap to ±180° */
+        actor.rig.head.rotation.y += clamp(rel, -0.65, 0.65) * 0.8;
+      }
+    }
+
+    /* ---- secondary motion: head lag (follow-through) ----
+       When the body yaws quickly, the head trails behind and catches up
+       a beat later — the single cheapest cue that reads as "alive". */
+    const yawNow = p.yaw;
+    const prevYaw = actor._prevYaw;
+    actor._prevYaw = yawNow;
+    if (prevYaw != null) {
+      let dyaw = yawNow - prevYaw;
+      dyaw = ((dyaw + 540) % 360) - 180;               /* wrap to ±180° */
+      const lag = clamp(dyaw * 0.045, -0.22, 0.22);    /* frame-rate-ish scaled */
+      actor.rig.head.rotation.y -= lag;
+      actor.rig.spine.rotation.y += lag * 0.35;        /* torso counter-twist */
+    }
+  });
+}
+
+/* ============================================================
+   frame tick — drives animation every rendered frame
+   ============================================================ */
+function tick(dt) {
+  /* characters tab: loop the preview animation */
+  if (tab === 'characters') {
+    if (charActor) {
+      previewT += dt;
+      charActor.applyExpression(charActor.rig, charActor.params.expression);
+      applyAnimation(previewAnim, charActor.rig, previewT);
+      return true;
+    }
+    return false;
+  }
+  /* playback */
+  if (playing) {
+    time += dt;
+    const T = totalDuration();
+    if (time >= T) {
+      time = T;
+      pausePlayback();
+      if (curIdx !== state.scenes.length - 1) enterScene(state.scenes.length - 1);
+      updateTransport();
+      if (!exportMode) toast('▶ Finished — press ↺ to watch again', 'ok');
+      return true;
+    }
+    const { index, local } = sceneAt(time);
+    if (index !== curIdx) enterScene(index);
+    const sc = state.scenes[index];
+    if (sc) {
+      poseActors(sc, local, true);
+      updateCameraMotion(sc, local);   /* Phase 5 · dolly / arc / pan / track */
+    }
+    updateSubtitle(sc, local);
+    updateTransport();
+    return true;
+  }
+  return false;
+}
+
+/* ============================================================
+   scenes: enter / voices / subtitles
+   ============================================================ */
+function enterScene(i) {
+  const sc = state.scenes[i];
+  if (!sc) return;
+  curIdx = i;
+  buildSceneView(sc);
+  if (tab === 'scenes' || tab === 'story') renderSceneList(); // keep highlight in sync
+  if (playing || exportMode) {
+    updateSubtitle(sc, 0);
+    playSceneVoices(sc);
+  }
+}
+async function playSceneVoices(sc) {
+  ToonAudio.stopVoice();
+  const steps = sceneSteps(sc);
+
+  /* ---- Phase 3.5: one voice per SPOKEN step, timed to the step
+     (so two characters alternate lines instead of one blob) ---- */
+  if (steps) {
+    const spoken = [];
+    steps.forEach((st) => {
+      if (!st.speaker || !(st.text || '').trim()) return;
+      const inst = (sc.chars || [])[st.charIndex >= 0 ? st.charIndex : 0];
+      if (!inst || inst.voiceOn === false) return;
+      spoken.push({
+        start: st.start,
+        obj: { narration: st.text, voice: inst.voice || VOICE_DEFAULT, voiceOn: true }
+      });
+    });
+    if (!spoken.length) return;
+    /* fetch all first (cache hits are instant), then schedule from
+       ONE origin so every delay lands on its step's start time */
+    let recs = [];
+    try { recs = await Promise.all(spoken.map(s => ToonAudio.getVoice(s.obj))); } catch (e) {}
+    const anchor = Math.max(0, time - startOf(curIdx));   /* seconds already elapsed */
+    let prevEnd = 0;
+    spoken.forEach((s, i) => {
+      const dur = recs[i] ? (recs[i].duration || 0) : 0;
+      const absStart = Math.max(s.start, prevEnd);        /* scene-time start */
+      const delay = Math.max(0, absStart - anchor);       /* relative to now  */
+      ToonAudio.playVoice(s.obj, delay, { stop: false }).catch(() => {});
+      prevEnd = absStart + dur;
+    });
+    return;
+  }
+
+  /* ---- legacy scenes: one voice per character, as before ---- */
+  let cum = 0.25;
+  for (const inst of (sc.chars || [])) {
+    if (!inst.voiceOn || !(inst.narration || '').trim()) continue;
+    try {
+      const rec = await ToonAudio.getVoice(inst);
+      if (rec) { ToonAudio.playVoice(inst, cum, { stop: false }); cum += rec.duration; }
+    } catch (e) { /* voice unavailable — scene still plays */ }
+  }
+}
+function currentSubtitleText(local) {
+  const sc = state.scenes[curIdx];
+  if (!sc) return '';
+  if (local == null) local = Math.max(0, time - startOf(curIdx));
+  const steps = sceneSteps(sc);
+  if (steps) {
+    /* the sentence that is on screen right now */
+    let txt = '';
+    for (const st of steps) {
+      if (local >= st.start && (st.text || '').trim()) txt = st.text;
+    }
+    if (txt) return txt.trim();
+  }
+  const inst = (sc.chars || []).find(c => (c.subtitle || '').trim()) ||
+               (sc.chars || [])[0];
+  return inst ? (inst.subtitle || inst.narration || '').trim() : '';
+}
+function updateSubtitle(sc, local) {
+  const el = $('subOverlay');
+  if (!state.subtitles || !playing) { el.classList.add('hidden'); return; }
+  const text = currentSubtitleText(local);
+  if (!text || local < 0.15) { el.classList.add('hidden'); return; }
+  el.textContent = text;
+  el.classList.remove('hidden');
+}
+
+/* ============================================================
+   playback controls
+   ============================================================ */
+function playPlayback() {
+  if (!state.scenes.length) { toast('Create some scenes first 🎬', 'err'); return; }
+  /* the Characters tab owns the tick for its preview loop — switch
+     to the scene view first, otherwise playback time never advances */
+  if (tab === 'characters') setTab('scenes');
+  ToonAudio.resume();
+  if (time >= totalDuration() - 0.05) { time = 0; curIdx = -1; }
+  playing = true;
+  if (curIdx < 0) enterScene(sceneAt(time).index);
+  ToonAudio.startMusic();
+  $('btnPlay').textContent = '⏸';
+}
+function pausePlayback() {
+  playing = false;
+  ToonAudio.stopMusic();
+  ToonAudio.stopVoice();
+  viewer.setShotMotion('static');      /* return to the safe framed shot */
+  $('btnPlay').textContent = '▶';
+  $('subOverlay').classList.add('hidden');
+}
+function seekPlayback(t) {
+  time = clamp(t, 0, totalDuration());
+  const { index, local } = sceneAt(time);
+  if (index !== curIdx) enterScene(index);
+  const sc = state.scenes[index];
+  if (sc) {
+    poseActors(sc, local, true);
+    if (playing) updateCameraMotion(sc, local);
+  }
+  if (!playing) updateSubtitle(sc, local);
+  updateTransport();
+}
+function updateTransport() {
+  const T = totalDuration();
+  const pct = T ? (time / T) * 100 : 0;
+  $('timeLabel').textContent = fmt(time) + ' / ' + fmt(T);
+  $('scrubFill').style.width = pct + '%';
+  $('scrubHead').style.left = pct + '%';
+  /* scene markers */
+  const mk = $('scrubMarkers');
+  if (mk.childElementCount !== state.scenes.length) {
+    mk.innerHTML = '';
+    for (let i = 1; i < state.scenes.length; i++) {
+      const d = document.createElement('div');
+      d.className = 'scrub-mark';
+      mk.appendChild(d);
+    }
+  }
+  [...mk.children].forEach((d, k) => {
+    d.style.left = (startOf(k + 1) / (T || 1)) * 100 + '%';
+  });
+}
+
+/* ============================================================
+   LEFT — character library
+   ============================================================ */
+function renderCharList() {
+  const list = $('charList');
+  $('charCount').textContent = state.characters.length;
+  if (!state.characters.length) {
+    list.innerHTML = '<div class="empty-state">No characters yet — press <strong>+ New</strong>.</div>';
+    return;
+  }
+  list.innerHTML = state.characters.map((c) => {
+    const p = c.params;
+    const skin = hexOf(SKIN_TONES, p.skin, '#f6c39a');
+    const top = hexOf(TOP_COLORS, p.top, '#3a86ff');
+    const age = AGES.find(a => a.id === p.age);
+    const body = BODY_TYPES.find(b => b.id === p.body);
+    const emoji = p.skin === 'robot' ? '🤖'
+      : p.age === 'child' ? '🧒' : p.age === 'teen' ? '🧑' : p.age === 'senior' ? '🧓' : '👤';
+    return `<div class="char-card ${c.id === selCharId ? 'active' : ''}" data-id="${c.id}">
+      <div class="avatar" style="background:linear-gradient(160deg, ${top} 55%, ${skin} 55%)">${emoji}</div>
+      <div class="meta">
+        <strong>${escapeHtml(c.name)}</strong>
+        <small>${age ? age.label : ''} · ${body ? body.label : ''} · ${labelOf(HAIR_STYLES, p.hairStyle)}</small>
+      </div>
+      <button class="del" data-del="${c.id}" title="Delete">🗑</button>
+    </div>`;
+  }).join('');
+}
+const labelOf = (list, id) => { const m = list.find(x => x.id === id); return m ? m.label : id; };
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (ch) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
+
+/* ============================================================
+   RIGHT — character customizer
+   ============================================================ */
+function swatches(colors, key, cur) {
+  return `<div class="swatches" data-key="${key}">` + colors.map(c =>
+    `<button class="swatch ${c.id === cur ? 'active' : ''}" data-v="${c.id}"
+       title="${c.label || c.id}" style="background:${c.hex}"></button>`).join('') + `</div>`;
+}
+function selectField(id, label, options, cur) {
+  return `<div class="field"><label>${label}</label>
+    <select id="${id}">${options.map(o =>
+      `<option value="${o.id}" ${o.id === cur ? 'selected' : ''}>${o.label}</option>`).join('')}</select></div>`;
+}
+
+function renderCharEditor() {
+  const box = $('charEditor');
+  const c = getChar(selCharId);
+  if (!c) {
+    box.innerHTML = '<div class="empty-state">Select a character on the left.</div>';
+    return;
+  }
+  const p = c.params;
+  box.innerHTML = `
+    <div class="field"><label>Name</label>
+      <input type="text" id="fCharName" value="${escapeHtml(c.name)}" maxlength="30"></div>
+
+    <div class="field"><label>🎨 Skin tone</label>${swatches(SKIN_TONES, 'skin', p.skin)}</div>
+    <div class="field"><label>💇 Hair style</label>
+      <div class="chips" data-key="hairStyle">${HAIR_STYLES.map(h =>
+        `<button class="chip ${h.id === p.hairStyle ? 'active' : ''}" data-v="${h.id}">${h.label}</button>`).join('')}</div></div>
+    <div class="field"><label>💇 Hair color</label>${swatches(HAIR_COLORS, 'hairColor', p.hairColor)}</div>
+    <div class="field"><label>👁 Eye color</label>${swatches(EYE_COLORS, 'eyes', p.eyes)}</div>
+
+    <div class="field"><label>👕 Top</label>${swatches(TOP_COLORS, 'top', p.top)}</div>
+    <div class="field"><label>👖 Bottom</label>${swatches(BOTTOM_COLORS, 'bottom', p.bottom)}</div>
+    <div class="field"><label>👟 Shoes</label>${swatches(SHOE_COLORS, 'shoes', p.shoes)}</div>
+
+    <div class="row">
+      ${selectField('fBody', 'Body type', BODY_TYPES, p.body)}
+      ${selectField('fAge', 'Age', AGES, p.age)}
+    </div>
+    <div class="field"><label>😊 Expression</label>
+      <div class="chips" data-key="expression">${EXPRESSIONS.map(e =>
+        `<button class="chip ${e.id === p.expression ? 'active' : ''}" data-v="${e.id}">${e.label}</button>`).join('')}</div></div>
+
+    <div class="field"><label>🎬 Preview animation</label>
+      <div class="anim-bar" id="animBar">${ANIMATION_LIST.map(a =>
+        `<button class="chip ${a.id === previewAnim ? 'active' : ''}" data-a="${a.id}">${a.label}</button>`).join('')}</div></div>
+
+    <div class="editor-actions">
+      <button class="btn ghost" id="btnDupChar">⧉ Duplicate</button>
+      <button class="btn ghost" id="btnDelChar">🗑 Delete</button>
+    </div>
+    <div class="mini-hint">Changes apply instantly and auto-save. Use the mouse on the 3D view to rotate &amp; zoom.</div>`;
+
+  /* --- bindings --- */
+  $('fCharName').addEventListener('input', (e) => {
+    c.name = e.target.value || 'Character';
+    renderCharList();
+    $('stageBadge').textContent = '👤 ' + c.name;
+    save();
+  });
+  box.querySelectorAll('.swatches').forEach((sw) => {
+    sw.addEventListener('click', (e) => {
+      const b = e.target.closest('.swatch');
+      if (!b) return;
+      sw.querySelectorAll('.swatch').forEach(x => x.classList.remove('active'));
+      b.classList.add('active');
+      p[sw.dataset.key] = b.dataset.v;
+      afterCharChange();
+    });
+  });
+  box.querySelectorAll('.chips').forEach((ch) => {
+    ch.addEventListener('click', (e) => {
+      const b = e.target.closest('.chip');
+      if (!b) return;
+      ch.querySelectorAll('.chip').forEach(x => x.classList.remove('active'));
+      b.classList.add('active');
+      p[ch.dataset.key] = b.dataset.v;
+      afterCharChange();
+    });
+  });
+  $('fBody').addEventListener('change', (e) => { p.body = e.target.value; afterCharChange(); });
+  $('fAge').addEventListener('change', (e) => { p.age = e.target.value; afterCharChange(); });
+  $('animBar').addEventListener('click', (e) => {
+    const b = e.target.closest('.chip');
+    if (!b) return;
+    $('animBar').querySelectorAll('.chip').forEach(x => x.classList.remove('active'));
+    b.classList.add('active');
+    previewAnim = b.dataset.a;
+    previewT = 0;
+  });
+  $('btnDupChar').addEventListener('click', () => duplicateChar());
+  $('btnDelChar').addEventListener('click', () => deleteChar());
+}
+function afterCharChange() {
+  showSelectedCharacter();   // rebuild the 3D model with new params
+  renderCharList();
+  save();
+}
+function duplicateChar() {
+  const c = getChar(selCharId);
+  if (!c) return;
+  const copy = { id: uid(), name: c.name + ' copy', params: { ...c.params } };
+  state.characters.push(copy);
+  selCharId = copy.id;
+  renderCharList(); renderCharEditor(); showSelectedCharacter();
+  save(); toast('Character duplicated ⧉', 'ok');
+}
+function deleteChar() {
+  const c = getChar(selCharId);
+  if (!c) return;
+  if (state.scenes.some(s => s.chars.some(i => i.charId === c.id))) {
+    toast('That character is used in a scene — remove it there first', 'err');
+    return;
+  }
+  state.characters = state.characters.filter(x => x.id !== c.id);
+  selCharId = state.characters.length ? state.characters[0].id : null;
+  renderCharList(); renderCharEditor(); showSelectedCharacter();
+  save(); toast('Character deleted', 'ok');
+}
+function newChar() {
+  const c = { id: uid(), name: 'Character ' + (state.characters.length + 1), params: defaultParams() };
+  state.characters.push(c);
+  selCharId = c.id;
+  setTab('characters');
+  renderCharList(); renderCharEditor(); showSelectedCharacter();
+  save(); toast('New character created ✨', 'ok');
+}
+
+/* ============================================================
+   LEFT — scene list
+   ============================================================ */
+function renderSceneList() {
+  const list = $('sceneList');
+  $('sceneCount').textContent = state.scenes.length;
+  if (!state.scenes.length) {
+    list.innerHTML = '<div class="empty-state">Your 3D scenes will appear here.<br>Create them from a story or add manually.</div>';
+    return;
+  }
+  list.innerHTML = state.scenes.map((s, i) => {
+    const env = ENVIRONMENTS.find(e => e.id === s.environment) || ENVIRONMENTS[0];
+    const bg = ENV_BG[s.environment] || '#efeaff';
+    const n = (s.chars || []).length;
+    const anims = [...new Set((s.chars || []).map(c => labelOf(ANIMATION_LIST, c.animation || 'idle')))].join(' · ');
+    return `<div class="scene-card ${s.id === selSceneId ? 'active' : ''}" data-id="${s.id}" data-i="${i}">
+      <span class="num">${i + 1}</span>
+      <div class="thumb-3d" style="background:${bg}">${env.icon}</div>
+      <div class="meta">
+        <strong>${escapeHtml(s.name)}</strong>
+        <small>${sceneDur(s).toFixed(0)}s · ${env.label} · ${n} character${n === 1 ? '' : 's'}${anims ? ' · ' + anims : ''}</small>
+      </div>
+      <button class="q-play" title="Preview this scene">▶</button>
+      <button class="q-del" title="Delete scene">✕</button>
+    </div>`;
+  }).join('');
+}
+function selectScene(i, doSeek = true) {
+  if (!state.scenes.length) return;
+  i = clamp(i, 0, state.scenes.length - 1);
+  selSceneId = state.scenes[i].id;
+  selInst = 0;
+  if (tab === 'scenes') {
+    buildSceneView(state.scenes[i]);
+    renderSceneEditor();
+    if (doSeek && !playing) seekPlayback(startOf(i));
+  }
+  renderSceneList();
+  updateTransport();
+}
+function addScene() {
+  const sc = {
+    id: uid(),
+    name: 'Scene ' + (state.scenes.length + 1),
+    environment: 'studio',
+    camera: 'threequarter',
+    duration: 5,
+    chars: []
+  };
+  state.scenes.push(sc);
+  setTab('scenes');
+  selectScene(state.scenes.length - 1, false);
+  save();
+  toast('Scene added — now give it an environment and characters', 'ok');
+}
+function deleteScene(id) {
+  const i = state.scenes.findIndex(s => s.id === id);
+  if (i < 0) return;
+  state.scenes.splice(i, 1);
+  if (selSceneId === id) selSceneId = state.scenes.length ? state.scenes[Math.min(i, state.scenes.length - 1)].id : null;
+  curIdx = -1;
+  time = clamp(time, 0, totalDuration());
+  renderSceneList();
+  if (state.scenes.length && tab === 'scenes') { buildSceneView(getScene(selSceneId)); renderSceneEditor(); }
+  else if (tab === 'scenes') { buildSceneView(null); $('sceneEditor').innerHTML = '<div class="empty-state">Select a scene to edit it.</div>'; }
+  save(); updateTransport();
+  toast('Scene deleted', 'ok');
+}
+function duplicateScene(id) {
+  const s = getScene(id);
+  if (!s) return;
+  const copy = JSON.parse(JSON.stringify(s));
+  copy.id = uid();
+  copy.name = s.name + ' copy';
+  const i = state.scenes.findIndex(x => x.id === id);
+  state.scenes.splice(i + 1, 0, copy);
+  selectScene(i + 1, false);
+  save(); toast('Scene duplicated ⧉', 'ok');
+}
+
+/* ============================================================
+   RIGHT — scene composer
+   ============================================================ */
+function renderSceneEditor() {
+  const box = $('sceneEditor');
+  const s = getScene(selSceneId);
+  if (!s) {
+    box.innerHTML = '<div class="empty-state">Select a scene to edit it.</div>';
+    return;
+  }
+  const inst = (s.chars || [])[selInst] || null;
+
+  box.innerHTML = `
+    <div class="field"><label>Scene name</label>
+      <input type="text" id="fSceneName" value="${escapeHtml(s.name)}" maxlength="40"></div>
+
+    <div class="field"><label>🌍 Environment</label>
+      <div class="chips" data-key="environment">${ENVIRONMENTS.map(e =>
+        `<button class="chip ${e.id === s.environment ? 'active' : ''}" data-v="${e.id}">${e.label}</button>`).join('')}</div></div>
+
+    <div class="field"><label>🎥 Camera</label>
+      <div class="chips" data-key="camera">${CAMERA_PRESETS.map(c =>
+        `<button class="chip ${c.id === s.camera ? 'active' : ''}" data-v="${c.id}">${c.label}</button>`).join('')}</div></div>
+
+    <div class="field"><label>⏱ Duration: <span id="durVal">${sceneDur(s)}s</span></label>
+      <input type="range" id="fSceneDur" min="2" max="60" step="1" value="${sceneDur(s)}"></div>
+
+    ${hasTimeline(s) ? (() => {
+      const sp = [...new Set(s.spec.steps.map(x => x.speaker).filter(Boolean))];
+      return `<div class="field"><label>🎞 Timeline</label><div class="mini-hint">` +
+        s.spec.steps.length + ' step' + (s.spec.steps.length === 1 ? '' : 's') +
+        (sp.length ? ' · speakers: ' + escapeHtml(sp.join(', ')) : ' · no dialogue') +
+        ` · ordered actions play in sequence</div></div>`;
+    })() : ''}
+
+    <div class="field"><label>🧍 Characters in this scene</label>
+      <div id="instList">${(s.chars || []).map((c, k) => {
+        const ch = getChar(c.charId);
+        const dot = hexOf(SKIN_TONES, ch ? ch.params.skin : 'light', '#f6c39a');
+        return `<div class="inst-row ${k === selInst ? 'active' : ''}" data-k="${k}">
+          <span class="dot" style="background:${dot}"></span>
+          <span>${escapeHtml(ch ? ch.name : '?')} · ${labelOf(ANIMATION_LIST, c.animation || 'idle')}</span>
+          <button class="rm" data-rm="${k}" title="Remove">✕</button></div>`;
+      }).join('') || '<div class="mini-hint">No characters yet — add one below.</div>'}</div>
+      <button class="btn small" id="btnAddInst" style="margin-top:6px">+ Add character</button>
+    </div>
+
+    ${inst ? instanceEditorHtml(s, inst) : ''}
+
+    <div class="editor-actions">
+      <button class="btn ghost" id="btnPrevScene">▶ Preview</button>
+      <button class="btn ghost" id="btnDupScene">⧉ Copy</button>
+      <button class="btn ghost" id="btnDelScene">🗑</button>
+    </div>`;
+
+  /* --- bindings --- */
+  $('fSceneName').addEventListener('input', (e) => {
+    s.name = e.target.value || 'Scene';
+    $('stageBadge').textContent = '🎬 ' + s.name;
+    renderSceneList(); save();
+  });
+  box.querySelector('.chips[data-key="environment"]').addEventListener('click', (e) => {
+    const b = e.target.closest('.chip'); if (!b) return;
+    s.environment = b.dataset.v;
+    box.querySelectorAll('.chips[data-key="environment"] .chip').forEach(x => x.classList.remove('active'));
+    b.classList.add('active');
+    buildSceneView(s); renderSceneList(); save();
+  });
+  box.querySelector('.chips[data-key="camera"]').addEventListener('click', (e) => {
+    const b = e.target.closest('.chip'); if (!b) return;
+    s.camera = b.dataset.v;
+    if (s.spec && s.spec.camera) s.spec.camera.shot = b.dataset.v;   /* keep spec in sync */
+    box.querySelectorAll('.chips[data-key="camera"] .chip').forEach(x => x.classList.remove('active'));
+    b.classList.add('active');
+    if (hasTimeline(s)) frameSceneCamera(s, false);   /* tweened re-frame */
+    else viewer.goToCamera(s.camera);
+    save();
+  });
+  $('fSceneDur').addEventListener('input', (e) => {
+    s.duration = +e.target.value;
+    $('durVal').textContent = s.duration + 's';
+    renderSceneList(); updateTransport(); save();
+  });
+  $('btnAddInst').addEventListener('click', () => addInstance());
+  const instList = $('instList');
+  instList.addEventListener('click', (e) => {
+    const rm = e.target.closest('[data-rm]');
+    if (rm) {
+      e.stopPropagation();
+      removeInstance(+rm.dataset.rm);
+      return;
+    }
+    const row = e.target.closest('.inst-row');
+    if (row) { selInst = +row.dataset.k; renderSceneEditor(); }
+  });
+  if (inst) bindInstanceEditor(s, inst);
+  $('btnPrevScene').addEventListener('click', () => previewSelectedScene());
+  $('btnDupScene').addEventListener('click', () => duplicateScene(s.id));
+  $('btnDelScene').addEventListener('click', () => deleteScene(s.id));
+}
+
+function instanceEditorHtml(s, inst) {
+  const ch = getChar(inst.charId);
+  return `
+    <div class="field"><label>🧍 Character</label>
+      <select id="fInstChar">${state.characters.map(c =>
+        `<option value="${c.id}" ${c.id === inst.charId ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}</select></div>
+
+    <div class="field"><label>🎬 Animation</label>
+      <select id="fInstAnim">${ANIMATION_LIST.map(a =>
+        `<option value="${a.id}" ${a.id === (inst.animation || 'idle') ? 'selected' : ''}>${a.label}</option>`).join('')}</select></div>
+
+    <div class="field"><label>😊 Expression</label>
+      <select id="fInstExpr">${EXPRESSIONS.map(e =>
+        `<option value="${e.id}" ${e.id === (inst.expression || 'happy') ? 'selected' : ''}>${e.label}</option>`).join('')}</select></div>
+
+    <div class="field"><label>↔ Position X: <span id="xVal">${(inst.x || 0).toFixed(1)}</span></label>
+      <input type="range" id="fInstX" min="-6" max="6" step="0.1" value="${inst.x || 0}"></div>
+    <div class="field"><label>↕ Position Z: <span id="zVal">${(inst.z || 0).toFixed(1)}</span></label>
+      <input type="range" id="fInstZ" min="-6" max="6" step="0.1" value="${inst.z || 0}"></div>
+    <div class="field"><label>🔄 Rotation: <span id="yawVal">${Math.round(inst.yaw || 0)}°</span></label>
+      <input type="range" id="fInstYaw" min="-180" max="180" step="5" value="${inst.yaw || 0}"></div>
+    <div class="field"><label>📐 Size: <span id="scaleVal">${(inst.scale || 1).toFixed(2)}×</span></label>
+      <input type="range" id="fInstScale" min="0.5" max="2" step="0.05" value="${inst.scale || 1}"></div>
+
+    <div class="field"><label>🗣 Narration (voice-over)</label>
+      <textarea id="fInstNarr" placeholder="What this character says…">${escapeHtml(inst.narration || '')}</textarea>
+      <div class="check-row" style="margin-top:6px">
+        <label class="switch"><input type="checkbox" id="fInstVoiceOn" ${inst.voiceOn !== false ? 'checked' : ''}><span></span> Voice</label>
+        <select id="fInstVoice" style="flex:1">${VOICES.map(v =>
+          `<option value="${v.id}" ${v.id === (inst.voice || VOICE_DEFAULT) ? 'selected' : ''}>${v.label}</option>`).join('')}</select>
+      </div>
+      <button class="btn small" id="btnVoicePrev" style="margin-top:7px">🔊 Play voice</button>
+    </div>
+
+    <div class="field"><label>💬 Subtitle (on screen)</label>
+      <textarea id="fInstSub" placeholder="Caption shown at the bottom">${escapeHtml(inst.subtitle || '')}</textarea></div>`;
+}
+
+function bindInstanceEditor(s, inst) {
+  const rebuild = () => {
+    /* rebuild only the changed actor, keep everything else alive */
+    const k = sceneActors.findIndex(a => a.inst === inst);
+    if (k >= 0) {
+      const old = sceneActors[k];
+      old.actor.dispose();
+      viewer.clearActors();
+      sceneActors.splice(k, 1);
+      const ch = getChar(inst.charId) || state.characters[0];
+      const actor = buildCharacter(ch.params);
+      placeActor(actor, inst);
+      viewer.addActor(actor.group);
+      sceneActors.splice(k, 0, { inst, actor });
+      /* re-add the other actors (clearActors removed them) */
+      sceneActors.forEach((a, idx) => { if (idx !== k) viewer.addActor(a.actor.group); });
+      poseActors(s, 1.15);
+    }
+    viewer.invalidate();
+  };
+  const live = () => { /* cheap transform update, no rebuild */
+    const a = sceneActors.find(a => a.inst === inst);
+    if (a) placeActor(a.actor, inst);
+    viewer.invalidate();
+  };
+
+  $('fInstChar').addEventListener('change', (e) => {
+    inst.charId = e.target.value; rebuild(); renderSceneList(); save();
+  });
+  $('fInstAnim').addEventListener('change', (e) => {
+    inst.animation = e.target.value;
+    poseActors(s, 1.15); renderSceneList(); save();
+  });
+  $('fInstExpr').addEventListener('change', (e) => {
+    inst.expression = e.target.value; poseActors(s, 1.15); save();
+  });
+  $('fInstX').addEventListener('input', (e) => {
+    inst.x = +e.target.value; $('xVal').textContent = inst.x.toFixed(1); live(); save();
+  });
+  $('fInstZ').addEventListener('input', (e) => {
+    inst.z = +e.target.value; $('zVal').textContent = inst.z.toFixed(1); live(); save();
+  });
+  $('fInstYaw').addEventListener('input', (e) => {
+    inst.yaw = +e.target.value; $('yawVal').textContent = Math.round(inst.yaw) + '°'; live(); save();
+  });
+  $('fInstScale').addEventListener('input', (e) => {
+    inst.scale = +e.target.value; $('scaleVal').textContent = inst.scale.toFixed(2) + '×'; live(); save();
+  });
+  $('fInstNarr').addEventListener('input', (e) => {
+    inst.narration = e.target.value;
+    ToonAudio.clearVoice(inst);
+    save();
+    clearTimeout(bindInstanceEditor._t);
+    bindInstanceEditor._t = setTimeout(() => measureInstance(s, inst), 700);
+  });
+  $('fInstSub').addEventListener('input', (e) => { inst.subtitle = e.target.value; save(); });
+  $('fInstVoiceOn').addEventListener('change', (e) => { inst.voiceOn = e.target.checked; save(); });
+  $('fInstVoice').addEventListener('change', (e) => {
+    inst.voice = e.target.value; ToonAudio.clearVoice(inst); save();
+  });
+  $('btnVoicePrev').addEventListener('click', async () => {
+    const b = $('btnVoicePrev');
+    b.textContent = '…';
+    const d = await ToonAudio.previewVoice(inst);
+    b.textContent = '🔊 Play voice';
+    if (ToonAudio.fallbackUsed) toast('Using browser voice (server voice unavailable)', 'err');
+    else if (d) toast('Voice is ' + d.toFixed(1) + 's long', 'ok');
+  });
+}
+async function measureInstance(s, inst) {
+  if (!inst.voiceOn || !(inst.narration || '').trim()) return;
+  try {
+    const d = await ToonAudio.measureVoice(inst);
+    if (d && d + 1 > sceneDur(s)) {
+      s.duration = Math.min(60, Math.ceil((d + 1.2) * 2) / 2);
+      const dur = $('fSceneDur'); const val = $('durVal');
+      if (dur) dur.value = s.duration;
+      if (val) val.textContent = s.duration + 's';
+      renderSceneList(); updateTransport(); save();
+      toast('Scene extended to ' + s.duration + 's to fit the voice', 'ok');
+    }
+  } catch (e) {}
+}
+
+function addInstance() {
+  const s = getScene(selSceneId);
+  if (!s) return;
+  if (!state.characters.length) { toast('Create a character first 👤', 'err'); return; }
+  const n = s.chars.length;
+  s.chars.push({
+    charId: state.characters[0].id,
+    x: n === 0 ? 0.5 : 0.5 + n * 1.3,
+    z: 0, yaw: 0, scale: 1,
+    animation: 'idle',
+    expression: 'happy',
+    narration: '', subtitle: '',
+    voiceOn: true, voice: VOICE_DEFAULT
+  });
+  selInst = s.chars.length - 1;
+  buildSceneView(s);
+  renderSceneEditor(); renderSceneList(); save();
+  toast('Character added to the scene 🧍', 'ok');
+}
+function removeInstance(k) {
+  const s = getScene(selSceneId);
+  if (!s) return;
+  s.chars.splice(k, 1);
+  selInst = 0;
+  buildSceneView(s);
+  renderSceneEditor(); renderSceneList(); save();
+}
+function previewSelectedScene() {
+  const i = state.scenes.findIndex(s => s.id === selSceneId);
+  if (i < 0) return;
+  seekPlayback(startOf(i));
+  playPlayback();
+}
+
+/* ============================================================
+   STORY → STORYBOARD → 3D SCENES (Phase 3)
+   ------------------------------------------------------------
+   Enrichment logic moved to storyboard.js: the story is first
+   turned into a versioned STORYBOARD / SCENE SPEC (mood, time of
+   day, action, camera, props), then into renderable scenes.
+   ============================================================ */
+
+/* render the storyboard panel (Story tab) — one card per beat */
+function renderStoryboard(sb) {
+  const el = $('storyboardPanel');
+  if (!sb || !sb.beats || !sb.beats.length) { el.classList.add('hidden'); return; }
+  const moodEmoji = { cheerful: '😄', calm: '😌', sad: '😢', tense: '😰' };
+  const todEmoji = { day: '☀️', dawn: '🌅', dusk: '🌇', night: '🌙' };
+  el.classList.remove('hidden');
+  el.innerHTML =
+    '<div class="sb-head">📖 Storyboard · ' + escapeHtml(sb.title) + ' — ' +
+    sb.beats.length + ' beat' + (sb.beats.length === 1 ? '' : 's') +
+    ' <span class="sb-tip">· click a beat to preview its 3D scene</span></div>' +
+    sb.beats.map((b, i) => {
+      const env = ENVIRONMENTS.find(e => e.id === b.environment) || ENVIRONMENTS[0];
+      const cam = CAMERA_PRESETS.find(c => c.id === b.camera);
+      const bits = [
+        env.icon + ' ' + env.label,
+        (todEmoji[b.timeOfDay] || '☀️') + ' ' + b.timeOfDay,
+        (moodEmoji[b.mood] || '😄') + ' ' + b.mood,
+        '🎬 ' + labelOf(ANIMATION_LIST, b.action),
+        cam ? cam.label : b.camera
+      ];
+      /* Phase 3.5 — who is in this beat and who is talking */
+      if (b.cast && b.cast.length) {
+        bits.push('🎭 ' + b.cast.map(c => c.name || c.role || '?').join(' & '));
+      }
+      if (b.steps && b.steps.length) {
+        const speakers = [...new Set(b.steps.map(s => s.speaker).filter(Boolean))];
+        bits.push('💬 ' + b.steps.length + ' beat' + (b.steps.length === 1 ? '' : 's') +
+          (speakers.length ? ' · ' + speakers.join(' ↔ ') : ''));
+      }
+      if (b.props.length) bits.push('🧺 ' + b.props.join(', '));
+      const active = state.scenes[i] && state.scenes[i].id === selSceneId ? ' active' : '';
+      return '<div class="sb-beat' + active + '" data-i="' + i + '">' +
+        '<span class="sb-num">' + (i + 1) + '</span>' +
+        '<div class="sb-body"><strong>' + escapeHtml(b.heading) + '</strong>' +
+        '<small>' + bits.join(' · ') + '</small></div></div>';
+    }).join('');
+}
+
+function generate3D() {
+  const text = $('storyInput').value.trim();
+  if (!text) { toast('Type or paste your story first ✏️', 'err'); $('storyInput').focus(); return; }
+  if (!ToonSplit) { toast('Story splitter not loaded', 'err'); return; }
+  if (!state.characters.length) { toast('Create a character first 👤', 'err'); return; }
+
+  /* Phase 3: text → storyboard (structured beats) → versioned scene specs */
+  const sb = storyToStoryboard(text, ToonSplit);
+  if (!sb || !sb.beats.length) { toast('Could not split that story — try paragraph breaks', 'err'); return; }
+
+  pausePlayback();
+  const scenes = buildScenesFromStoryboard(sb, { characters: state.characters, mkId: uid });
+
+  state.scenes = scenes;
+  state.storyboard = sb;        /* keep the beats so they survive a reload */
+  selSceneId = scenes[0].id;
+  selInst = 0;
+  curIdx = -1;
+  time = 0;
+  setTab('scenes');
+  renderStoryboard(sb);
+  renderSceneList();
+  renderSceneEditor();
+  buildSceneView(scenes[0]);
+  updateTransport();
+  save();
+  toast('📖 Storyboard ready — ' + scenes.length + ' beats became 3D scenes!', 'ok');
+  prefetchVoices(scenes);
+}
+
+async function prefetchVoices(scenes) {
+  let ok = 0, fail = 0;
+  await Promise.all(scenes.map(async (sc) => {
+    const steps = sceneSteps(sc);
+    /* Phase 3.5: measure every SPOKEN step (each line of dialogue),
+       legacy scenes: one narration per character as before */
+    const lines = steps
+      ? steps.filter(s => s.speaker && (s.text || '').trim()).map(s => ({
+          narration: s.text,
+          voice: ((sc.chars || [])[s.charIndex >= 0 ? s.charIndex : 0] || {}).voice || VOICE_DEFAULT,
+          voiceOn: true
+        }))
+      : (sc.chars || []).filter(c => c.voiceOn && (c.narration || '').trim());
+    if (!lines.length) return;
+    let speech = 0;
+    for (const line of lines) {
+      try {
+        const d = await ToonAudio.measureVoice(line);
+        if (d) { ok++; speech += d; } else fail++;
+      } catch (e) { fail++; }
+    }
+    if (speech > 0) scaleSceneTiming(sc, speech);
+  }));
+  renderSceneList();
+  updateTransport();
+  save();
+  if (ok) toast('Voice-over ready for ' + ok + ' line(s)' + (fail ? ' · ' + fail + ' failed' : ''), fail ? undefined : 'ok');
+  else if (fail) toast('Voice service unreachable — scenes still work', 'err');
+}
+
+/* Phase 3.5 — rescale the step timeline so the measured speech fits:
+   spoken steps stretch, everything after them shifts, and the scene
+   duration grows to match. Only spec.steps holds timing (sequence
+   entries are position-free), so one pass updates the whole scene. */
+function scaleSceneTiming(sc, speechTotal) {
+  const steps = sceneSteps(sc);
+  if (!steps || !steps.length) {
+    /* legacy: extend the scene like Phase 3 did */
+    if (speechTotal + 1 > sceneDur(sc)) {
+      sc.duration = Math.min(60, Math.ceil((speechTotal + 1.2) * 2) / 2);
+    }
+    return;
+  }
+  let spokenDur = 0;
+  steps.forEach(s => { if (s.speaker && (s.text || '').trim()) spokenDur += s.dur; });
+  if (!spokenDur) return;
+  const k = Math.max(1, speechTotal / (spokenDur * 0.95));   /* 5 % head-room */
+  let acc = 0;
+  steps.forEach((s) => {
+    if (s.speaker && (s.text || '').trim()) s.dur *= k;
+    s.start = acc;
+    acc += s.dur;
+  });
+  const need = Math.min(120, Math.ceil((acc + 0.4) * 2) / 2);
+  if (need > sceneDur(sc)) {
+    sc.duration = need;
+    if (sc.spec && sc.spec.timing) sc.spec.timing.duration = acc;
+    const dur = $('fSceneDur'); const val = $('durVal');
+    if (dur && getScene(selSceneId) === sc) { dur.value = sc.duration; if (val) val.textContent = sc.duration + 's'; }
+  }
+}
+
+/* ============================================================
+   EXPORT ASPECT RATIO — 16:9 / 9:16 / 1:1 / 4:5 / 4:3 / 3:2
+   + custom W×H  (Phase 3 → Phase 3.5)
+   The stage box and the export canvas are resized together, so
+   what you see in the viewport is exactly what the MP4 records
+   (drawImage gl → exportCanvas never stretches). Changing the
+   ratio only re-fits the camera — scenes/characters are untouched.
+   ============================================================ */
+const ASPECTS = {
+  '16:9': { r: 16 / 9, w: 1280, h: 720,  label: 'landscape' },
+  '9:16': { r: 9 / 16, w: 720,  h: 1280, label: 'portrait'  },
+  '1:1':  { r: 1,      w: 960,  h: 960,  label: 'square'    },
+  '4:5':  { r: 4 / 5,  w: 864,  h: 1080, label: 'social'    },
+  '4:3':  { r: 4 / 3,  w: 1024, h: 768,  label: 'classic'   },
+  '3:2':  { r: 3 / 2,  w: 1152, h: 768,  label: 'photo'     }
+};
+/* resolved ratio for the CURRENT state (incl. custom W×H) */
+function aspectInfo() {
+  if (state.aspect === 'custom') {
+    const w = clamp(Math.round((state.aspectCustom && state.aspectCustom.w) || 1024), 160, 2560);
+    const h = clamp(Math.round((state.aspectCustom && state.aspectCustom.h) || 1024), 160, 2560);
+    return { r: w / h, w, h, label: 'custom ' + w + '×' + h };
+  }
+  return ASPECTS[state.aspect] || ASPECTS['16:9'];
+}
+function applyAspect() {
+  const a = aspectInfo();
+  const wrap = document.querySelector('.stage-wrap');
+  if (!wrap) return;
+  const panel = wrap.parentElement;               /* .center-panel (definite height) */
+  const cs = getComputedStyle(panel);
+  const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+  const padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+  const gap = parseFloat(cs.rowGap) || 12;
+  /* siblings (player controls + music bar) reserve their own height */
+  let others = 0, n = 0;
+  [...panel.children].forEach(el => {
+    if (el !== wrap) { others += el.offsetHeight; n++; }
+  });
+  const availW = panel.clientWidth - padX;
+  const availH = Math.max(140, panel.clientHeight - padY - others - gap * n);
+  let w = availW, h = w / a.r;
+  if (h > availH) { h = availH; w = h * a.r; }    /* portrait/square: fit by height */
+  wrap.style.minHeight = '0';                     /* ratio correctness wins */
+  wrap.style.width = Math.round(w) + 'px';
+  wrap.style.height = Math.round(h) + 'px';
+  wrap.style.aspectRatio = 'auto';
+
+  /* export canvas: exact output pixels for this ratio */
+  const out = $('exportCanvas');
+  if (out && (out.width !== a.w || out.height !== a.h)) { out.width = a.w; out.height = a.h; }
+
+  /* export-modal preview box follows the SAME real ratio
+     (Phase 3.5: was hard-clamped to 16:9/9:16 — 4:3, 3:2,
+     4:5 and custom ratios were misrepresented before) */
+  const root = document.documentElement;
+  root.style.setProperty('--export-ratio', a.w + ' / ' + a.h);
+  root.style.setProperty('--export-fit', String(a.r));
+
+  document.querySelectorAll('.ratio-btn').forEach(b =>
+    b.classList.toggle('active', b.dataset.ratio === state.aspect));
+
+  /* camera framing is aspect-aware — re-fit the current scene.
+     The canvas box was just resized, so refresh camera.aspect NOW
+     (the ResizeObserver fires a frame later — framing with a stale
+     landscape aspect cropped everybody out of portrait shots) */
+  if (hasTimeline(curScene())) {
+    try { viewer.resize(); } catch (e) { /* viewer not ready yet */ }
+    frameSceneCamera(curScene(), true);
+  }
+}
+const curScene = () => getScene(selSceneId);
+function setAspect(ratio) {
+  if (exportMode) return;
+  if (ratio === 'custom') {
+    state.aspect = 'custom';
+    applyAspect(); save();
+    toast('📐 Custom ratio ' + aspectInfo().label, 'ok');
+    const wi = $('customW'); if (wi) wi.focus();
+    return;
+  }
+  if (!ASPECTS[ratio] || state.aspect === ratio) return;
+  state.aspect = ratio;
+  applyAspect();
+  save();
+  toast('📐 Export ratio ' + ratio + ' · ' + ASPECTS[ratio].label, 'ok');
+}
+function setCustomAspect(w, h) {
+  if (exportMode) return;
+  state.aspectCustom = {
+    w: clamp(Math.round(w) || 1024, 160, 2560),
+    h: clamp(Math.round(h) || 1024, 160, 2560)
+  };
+  state.aspect = 'custom';
+  applyAspect(); save();
+}
+
+/* ============================================================
+   EXPORT — record the 3D video → WebM → MP4
+   ============================================================ */
+function pickMime() {
+  const candidates = [
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm'
+  ];
+  return candidates.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || null;
+}
+function drawComposite() {
+  const out = $('exportCanvas');
+  const ctx = out.getContext('2d');
+  const gl = $('gl');
+  viewer.renderNow();
+  ctx.fillStyle = '#14121f';
+  ctx.fillRect(0, 0, out.width, out.height);
+  try { ctx.drawImage(gl, 0, 0, out.width, out.height); } catch (e) {}
+  if (state.subtitles) {
+    const text = currentSubtitleText();
+    if (text) {
+      ctx.font = '600 34px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      const maxW = out.width * 0.84;
+      const words = text.split(' ');
+      const lines = [];
+      let line = '';
+      words.forEach(w => {
+        const test = line ? line + ' ' + w : w;
+        if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = w; }
+        else line = test;
+      });
+      if (line) lines.push(line);
+      const shown = lines.slice(0, 3);
+      const lh = 42;
+      const boxH = shown.length * lh + 24;
+      const y0 = out.height - boxH - 26;
+      ctx.fillStyle = 'rgba(8,6,16,0.68)';
+      const w = Math.min(maxW + 40, Math.max(...shown.map(l => ctx.measureText(l).width)) + 48);
+      roundRect(ctx, out.width / 2 - w / 2, y0, w, boxH, 16);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      shown.forEach((l, i) => ctx.fillText(l, out.width / 2, y0 + 34 + i * lh));
+    }
+  }
+}
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+async function exportVideo() {
+  if (!state.scenes.length) { toast('Create some scenes first 🎬', 'err'); return; }
+  const T = totalDuration();
+  if (!T) { toast('Your video has no duration yet', 'err'); return; }
+  const mime = pickMime();
+  if (!mime) { toast('This browser cannot record video', 'err'); return; }
+
+  cancelExport = false;
+  exportMode = true;
+  /* Phase 3.5: exports always render at FINAL quality (crisp 2048
+     shadows + full pixel ratio) — preview quality is only for
+     editing; state.quality is restored when the export finishes */
+  viewer.setQuality('final');
+  /* the recorder must capture the scenes view — the characters tab
+     has its own preview loop that would freeze the timeline */
+  if (tab !== 'scenes') setTab('scenes');
+  const modal = $('exportModal');
+  modal.classList.remove('hidden');
+  $('exportTitle').textContent = 'Exporting your 3D video…';
+  $('exportStatus').textContent = 'Preparing…';
+  $('exportBar').style.width = '0%';
+  $('btnDownload').classList.add('hidden');
+  $('btnCancelExport').textContent = 'Cancel';
+
+  const done = (msg) => {
+    exportMode = false;
+    $('exportStatus').textContent = msg;
+    $('btnCancelExport').textContent = 'Close';
+  };
+
+  /* 1 — preload every voice */
+  $('exportStatus').textContent = 'Preparing voice-over…';
+  $('exportBar').style.width = '3%';
+  let voiceFails = 0;
+  await Promise.all(state.scenes.flatMap(s => (s.chars || [])
+    .filter(c => c.voiceOn && (c.narration || '').trim())
+    .map(c => ToonAudio.getVoice(c).catch(() => { voiceFails++; }))));
+  if (cancelExport) { viewer.setQuality(state.quality); exportMode = false; modal.classList.add('hidden'); return; }
+  if (voiceFails) {
+    $('exportStatus').textContent = voiceFails + ' voice(s) unavailable — continuing…';
+    await new Promise(r => setTimeout(r, 600));
+  }
+
+  /* 2 — composite canvas + recorder */
+  const out = $('exportCanvas');
+  const compStream = out.captureStream(30);
+  ToonAudio.resume();
+  const ctx = ToonAudio.context;
+  const audioDest = ctx.createMediaStreamDestination();
+  ToonAudio.attachStream(audioDest);
+  const track = audioDest.stream.getAudioTracks()[0];
+  if (track) compStream.addTrack(track);
+
+  let recorder;
+  try {
+    recorder = new MediaRecorder(compStream, { mimeType: mime, videoBitsPerSecond: 8000000 });
+  } catch (e) {
+    viewer.setQuality(state.quality);
+    ToonAudio.detachStream(audioDest);
+    done('Could not start recording: ' + e.message);
+    return;
+  }
+  const chunks = [];
+  recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+
+  let rafRunning = true;
+  /* render at native output resolution while recording (sharp 1:1 copy) */
+  viewer.setExportBuffer(out.width, out.height);
+
+  const finish = (cancelled) => {
+    rafRunning = false;
+    viewer.setQuality(state.quality);   /* back to the user's editing quality … */
+    viewer.restoreBuffer();             /* … then resize the buffer to match */
+    document.removeEventListener('visibilitychange', warnVisible);
+    ToonAudio.detachStream(audioDest);
+    try { compStream.getTracks().forEach(t => { if (t.kind === 'video') t.stop(); }); } catch (e) {}
+    pausePlayback();
+    exportMode = false;
+    if (cancelled) modal.classList.add('hidden');
+  };
+
+  const warnVisible = () => {};
+  $('btnCancelExport').onclick = () => {
+    cancelExport = true;
+    if (recorder.state !== 'inactive') { try { recorder.stop(); } catch (e) {} }
+  };
+
+  const finished = new Promise((resolve) => {
+    recorder.onstop = () => resolve(cancelExport ? 'cancelled' : 'recorded');
+  });
+
+  /* 3 — record in real time */
+  $('exportStatus').textContent = 'Rendering… 0s of ' + Math.round(T) + 's';
+  const raf = () => {
+    if (cancelExport || !rafRunning) return;
+    const pct = Math.min(88, (time / T) * 88);
+    $('exportBar').style.width = pct + '%';
+    $('exportStatus').textContent = 'Rendering… ' + Math.floor(time) + 's of ' + Math.round(T) + 's';
+    drawComposite();
+    requestAnimationFrame(raf);
+  };
+  requestAnimationFrame(raf);
+
+  recorder.start(1000);
+  seekPlayback(0);
+  playPlayback();
+
+  /* wait for the timeline to end (tick() pauses playback at the end) */
+  await new Promise((resolve) => {
+    const check = setInterval(() => {
+      if (cancelExport || (!playing && time >= T - 0.1)) {
+        clearInterval(check);
+        setTimeout(resolve, 400); // let the last frames land
+      }
+    }, 120);
+  });
+  /* stop the progress overlay — conversion status takes over now */
+  rafRunning = false;
+  if (recorder.state !== 'inactive') { try { recorder.stop(); } catch (e) {} }
+  const result = await finished;
+
+  if (result === 'cancelled') { finish(true); toast('Export cancelled', 'err'); return; }
+
+  /* 4 — convert to MP4 on the server */
+  $('exportBar').style.width = '92%';
+  $('exportStatus').textContent = 'Converting to MP4 with ffmpeg…';
+  const blob = new Blob(chunks, { type: 'video/webm' });
+  try {
+    const res = await fetch('/api/convert', {
+      method: 'POST',
+      headers: { 'Content-Type': 'video/webm' },
+      body: blob
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const mp4 = await res.blob();
+    const url = URL.createObjectURL(mp4);
+    const a = $('btnDownload');
+    a.href = url;
+    a.download = 'we-edits-3d-video.mp4';
+    a.classList.remove('hidden');
+    a.onclick = () => { done('Downloaded as we-edits-3d-video.mp4'); };
+    a.click();
+    $('exportTitle').textContent = '✅ Your video is ready!';
+    $('exportBar').style.width = '100%';
+    done('Saved as we-edits-3d-video.mp4');
+    toast('✅ MP4 exported!', 'ok');
+  } catch (e) {
+    /* fallback: keep the WebM */
+    const url = URL.createObjectURL(blob);
+    const a = $('btnDownload');
+    a.href = url;
+    a.download = 'we-edits-3d-video.webm';
+    a.classList.remove('hidden');
+    $('exportTitle').textContent = '⚠️ MP4 conversion failed';
+    done('MP4 conversion failed — you can still download the WebM version.');
+    toast('MP4 failed — WebM saved instead', 'err');
+  } finally {
+    finish(false);
+  }
+}
+
+/* ============================================================
+   JSON import / export (characters + whole project)
+   ============================================================ */
+function downloadJson(data, filename) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+function readJsonFile(input, cb) {
+  const f = input.files && input.files[0];
+  if (!f) return;
+  const fr = new FileReader();
+  fr.onload = () => {
+    try { cb(JSON.parse(fr.result)); }
+    catch (e) { toast('That file is not valid JSON', 'err'); }
+    input.value = '';
+  };
+  fr.readAsText(f);
+}
+
+/* ============================================================
+   tabs & wiring
+   ============================================================ */
+function setTab(name) {
+  tab = name;
+  document.querySelectorAll('#mainTabs .tab').forEach(b =>
+    b.classList.toggle('active', b.dataset.tab === name));
+  for (const t of ['characters', 'scenes', 'story']) {
+    $('tab' + t[0].toUpperCase() + t.slice(1)).classList.toggle('hidden', t !== name);
+    $('edit' + t[0].toUpperCase() + t.slice(1)).classList.toggle('hidden', t !== name);
+  }
+  pausePlayback();
+  time = 0; curIdx = -1;
+  updateTransport();
+
+  if (name === 'characters') {
+    showSelectedCharacter();
+    renderCharEditor();
+  } else if (name === 'scenes') {
+    const s = getScene(selSceneId);
+    buildSceneView(s || null);
+    renderSceneEditor();
+    $('stageBadge').textContent = s ? '🎬 ' + s.name : '🎬 No scene selected';
+  } else {
+    const s = getScene(selSceneId);
+    if (s) buildSceneView(s);
+    $('stageBadge').textContent = '📖 Story → 3D';
+    renderCharList();
+  }
+  viewer.invalidate();
+}
+
+function bindUI() {
+  /* tabs */
+  $('mainTabs').addEventListener('click', (e) => {
+    const b = e.target.closest('.tab');
+    if (b) setTab(b.dataset.tab);
+  });
+
+  /* character library */
+  $('btnNewChar').addEventListener('click', newChar);
+  $('charList').addEventListener('click', (e) => {
+    const del = e.target.closest('[data-del]');
+    if (del) {
+      e.stopPropagation();
+      selCharId = del.dataset.del;
+      renderCharEditor(); showSelectedCharacter(); deleteChar();
+      return;
+    }
+    const card = e.target.closest('.char-card');
+    if (card) {
+      selCharId = card.dataset.id;
+      renderCharList(); renderCharEditor(); showSelectedCharacter();
+    }
+  });
+  $('btnExportChars').addEventListener('click', () => {
+    downloadJson({ type: 'toonforge3d-characters', version: 1, characters: state.characters },
+      'we-edits-characters.json');
+    toast('Characters exported ⬇', 'ok');
+  });
+  $('btnImportChars').addEventListener('click', () => $('fileImportChars').click());
+  $('fileImportChars').addEventListener('change', (e) => readJsonFile(e.target, (data) => {
+    const arr = Array.isArray(data) ? data : data.characters;
+    if (!Array.isArray(arr)) { toast('No characters found in that file', 'err'); return; }
+    let n = 0;
+    arr.forEach(c => {
+      if (!c || !c.params) return;
+      state.characters.push({ id: uid(), name: c.name || 'Imported', params: defaultParams(c.params) });
+      n++;
+    });
+    renderCharList(); save();
+    toast('Imported ' + n + ' character(s) ⬆', 'ok');
+  }));
+
+  /* scenes */
+  $('btnAddScene').addEventListener('click', addScene);
+  $('sceneList').addEventListener('click', (e) => {
+    const card = e.target.closest('.scene-card');
+    if (!card) return;
+    const i = +card.dataset.i;
+    if (e.target.closest('.q-play')) {
+      selectScene(i);
+      seekPlayback(startOf(i));
+      playPlayback();
+      return;
+    }
+    if (e.target.closest('.q-del')) { deleteScene(card.dataset.id); return; }
+    selectScene(i);
+  });
+  $('btnExportProject').addEventListener('click', () => {
+    downloadJson({ type: 'toonforge3d-project', version: 1, ...state, story: $('storyInput').value },
+      'we-edits-project.json');
+    toast('Project exported ⬇', 'ok');
+  });
+  $('btnImportProject').addEventListener('click', () => $('fileImportProject').click());
+  $('fileImportProject').addEventListener('change', (e) => readJsonFile(e.target, (data) => {
+    if (!data || !Array.isArray(data.scenes)) { toast('Not a WE Edits project file', 'err'); return; }
+    state = Object.assign(state, data);
+    state.music = Object.assign({ ...DEFAULT_MUSIC }, data.music || {});
+    if (!Array.isArray(state.characters)) state.characters = [];
+    state.scenes.forEach(normalizeScene); /* old project files gain a scene spec */
+    selCharId = state.characters.length ? state.characters[0].id : null;
+    selSceneId = state.scenes.length ? state.scenes[0].id : null;
+    selInst = 0; curIdx = -1; time = 0;
+    if (data.story) $('storyInput').value = data.story;
+    renderCharList(); renderSceneList();
+    setTab('scenes');
+    buildSceneView(getScene(selSceneId) || null);
+    renderSceneEditor();
+    save();
+    toast('Project loaded ⬆', 'ok');
+  }));
+
+  /* story */
+  $('btnGenerate').addEventListener('click', generate3D);
+
+  /* transport */
+  $('btnPlay').addEventListener('click', () => (playing ? pausePlayback() : playPlayback()));
+  $('btnPrev').addEventListener('click', () => seekPlayback(startOf(sceneAt(time).index - 1)));
+  $('btnNext').addEventListener('click', () => {
+    const { index } = sceneAt(time);
+    seekPlayback(index < state.scenes.length - 1 ? startOf(index + 1) : totalDuration());
+  });
+  $('btnRestart').addEventListener('click', () => { seekPlayback(0); if (tab === 'characters') showSelectedCharacter(); });
+  $('btnPreviewAll').addEventListener('click', () => {
+    if (!state.scenes.length) { toast('Create some scenes first 🎬', 'err'); return; }
+    setTab('scenes');
+    seekPlayback(0);
+    playPlayback();
+  });
+  $('btnExport').addEventListener('click', exportVideo);
+  /* Phase 3: aspect-ratio selector + keep the stage fitted on resize */
+  $('ratioPick').addEventListener('click', (e) => {
+    const b = e.target.closest('.ratio-btn'); if (!b) return;
+    setAspect(b.dataset.ratio);
+  });
+  /* Phase 3.5: custom W×H ratio inputs */
+  const applyCustom = () => {
+    const wi = $('customW'), hi = $('customH');
+    if (!wi || !hi) return;
+    setCustomAspect(+wi.value, +hi.value);
+  };
+  ['customW', 'customH'].forEach(id => {
+    const el = $(id);
+    if (el) el.addEventListener('change', applyCustom);
+  });
+  /* Phase 3.5: preview / final render quality (8 GB RAM friendly) */
+  const qSel = $('qualitySelect');
+  if (qSel) qSel.addEventListener('change', (e) => {
+    state.quality = e.target.value === 'final' ? 'final' : 'preview';
+    viewer.setQuality(state.quality);
+    save();
+    toast(state.quality === 'final'
+      ? '✨ Final quality — crisper shadows (heavier on RAM)'
+      : '⚡ Preview quality — smooth editing', 'ok');
+  });
+  window.addEventListener('resize', () => { if (!exportMode) applyAspect(); });
+  /* Phase 3: clicking a storyboard beat previews that beat's 3D scene */
+  $('storyboardPanel').addEventListener('click', (e) => {
+    const b = e.target.closest('.sb-beat'); if (!b) return;
+    const i = +b.dataset.i;
+    if (!state.scenes[i]) return;
+    selSceneId = state.scenes[i].id;
+    selInst = 0;
+    seekPlayback(startOf(i));        /* enterScene → build env + lighting + actors */
+    renderSceneList();
+    document.querySelectorAll('.sb-beat').forEach(x => x.classList.toggle('active', x === b));
+  });
+
+  /* scrubber */
+  let dragging = false;
+  const seekAt = (e) => {
+    const r = $('scrubber').getBoundingClientRect();
+    const x = (e.touches ? e.touches[0].clientX : e.clientX) - r.left;
+    seekPlayback((clamp(x / r.width, 0, 1)) * totalDuration());
+  };
+  $('scrubber').addEventListener('mousedown', (e) => { dragging = true; seekAt(e); });
+  window.addEventListener('mousemove', (e) => { if (dragging) seekAt(e); });
+  window.addEventListener('mouseup', () => { dragging = false; });
+  $('scrubber').addEventListener('touchstart', (e) => { dragging = true; seekAt(e); }, { passive: true });
+  $('scrubber').addEventListener('touchmove', (e) => { if (dragging) seekAt(e); }, { passive: true });
+  $('scrubber').addEventListener('touchend', () => { dragging = false; });
+
+  /* music + subtitles */
+  $('musicSelect').addEventListener('change', (e) => { state.music.track = e.target.value; ToonAudio.setTrack(e.target.value); save(); });
+  $('musicVolume').addEventListener('input', (e) => { state.music.volume = +e.target.value / 100; ToonAudio.setVolume(state.music.volume); save(); });
+  $('musicOn').addEventListener('change', (e) => { state.music.on = e.target.checked; ToonAudio.setOn(e.target.checked); save(); });
+  $('subsOn').addEventListener('change', (e) => { state.subtitles = e.target.checked; save(); });
+
+  /* keyboard */
+  window.addEventListener('keydown', (e) => {
+    const tag = (e.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if (e.code === 'Space') { e.preventDefault(); playing ? pausePlayback() : playPlayback(); }
+    else if (e.key === 'ArrowLeft') seekPlayback(startOf(sceneAt(time).index - 1));
+    else if (e.key === 'ArrowRight') {
+      const { index } = sceneAt(time);
+      seekPlayback(index < state.scenes.length - 1 ? startOf(index + 1) : totalDuration());
+    }
+  });
+
+  /* export modal close */
+  $('btnCancelExport').addEventListener('click', () => {
+    if ($('btnCancelExport').textContent === 'Close') {
+      $('exportModal').classList.add('hidden');
+      $('btnCancelExport').textContent = 'Cancel';
+    }
+  });
+}
+
+/* ============================================================
+   init
+   ============================================================ */
+function init() {
+  load();
+
+  /* Phase 3: fit the stage to the saved export ratio (16:9 default) */
+  applyAspect();
+  requestAnimationFrame(applyAspect);   /* re-fit once after first paint */
+  if (state.storyboard) renderStoryboard(state.storyboard);
+
+  /* restore UI control values from state */
+  $('musicSelect').value = state.music.track;
+  $('musicVolume').value = Math.round(state.music.volume * 100);
+  $('musicOn').checked = state.music.on !== false;
+  $('subsOn').checked = state.subtitles !== false;
+  /* Phase 3.5: quality + custom ratio controls */
+  const qSel = $('qualitySelect');
+  if (qSel) { qSel.value = state.quality === 'final' ? 'final' : 'preview'; viewer.setQuality(state.quality); }
+  const cw = $('customW'), chh = $('customH');
+  if (cw && state.aspectCustom) cw.value = state.aspectCustom.w;
+  if (chh && state.aspectCustom) chh.value = state.aspectCustom.h;
+
+  bindUI();
+
+  /* voices list for the narration dropdown */
+  fetch('/api/voices').then(r => r.json()).then(v => {
+    if (Array.isArray(v) && v.length) {
+      VOICES = v;
+      if (tab === 'scenes') renderSceneEditor();
+    }
+  }).catch(() => {});
+
+  renderCharList();
+  renderCharEditor();
+  renderSceneList();
+  updateTransport();
+  setTab('characters');
+  $('stageEmpty').classList.add('hidden');
+
+  /* keep music settings in sync with the audio module */
+  ToonAudio.setTrack(state.music.track);
+  ToonAudio.setVolume(state.music.volume);
+  ToonAudio.setOn(state.music.on !== false);
+
+  /* debug/test handle (harmless in normal use) */
+  window.__toon3d = {
+    viewer,
+    getState: () => state,
+    getSel: () => ({ tab, selCharId, selSceneId, selInst, playing, time, curIdx }),
+    getCharActor: () => charActor,
+    getPreview: () => previewAnim,
+    getSceneActors: () => sceneActors,
+    buildCharacter, applyAnimation,
+    /* Phase 3.5 test hooks */
+    specOf: (sc) => (sc || curScene() || {}).spec || null,
+    sceneSteps, hasTimeline, scenePathActors,
+    frameSceneCamera: (sc, instant) => frameSceneCamera(sc || curScene(), instant),
+    poseAt: (t, tl) => { const sc = curScene(); if (sc) poseActors(sc, t, tl !== false); },
+    aspectInfo, setAspect, setCustomAspect,
+    currentSubtitleText
+  };
+}
+
+init();

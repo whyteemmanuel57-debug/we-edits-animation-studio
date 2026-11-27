@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WE Edits · Animation Studio</title>
+<meta name="theme-color" content="#12121c">
+<meta name="description" content="Write a story → get a cinematic 3D animated video. Runs entirely in your browser.">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='18' fill='%2312121c'/><text y='.78em' font-size='72' x='50' text-anchor='middle'>🎬</text></svg>">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <!-- Logo slot: if you drop your own logo.png next to this file it
+         appears automatically; until then the neutral 🎬 shows -->
+    <span class="brand-logo" id="brandLogo">
+      <span id="brandLogoFallback">🎬</span>
+    </span>
+    <script>
+      /* only load logo.png when the server says it exists (no 404 noise) */
+      fetch('/api/assets').then(r => r.json()).then(a => {
+        if (!a || !a.logo) return;
+        const img = document.createElement('img');
+        img.src = 'logo.png'; img.alt = '';
+        const fb = document.getElementById('brandLogoFallback');
+        if (fb) fb.replaceWith(img);
+      }).catch(() => {});
+    </script>
+    <div>
+      <strong>WE Edits</strong>
+      <small>Animation Studio · Free 2D</small>
+    </div>
+  </div>
+  <div class="top-actions">
+    <a class="btn ghost" href="studio3d.html" title="Open the free 3D animation studio">🎬 3D Studio</a>
+    <button id="btnExample" class="btn ghost" title="Load an example story">✨ Example Story</button>
+    <button id="btnPreviewAll" class="btn ghost" title="Play the whole video from the start">▶ Full Preview</button>
+    <button id="btnExport" class="btn primary" title="Export the video as an MP4 file">⬇ Export MP4</button>
+  </div>
+</header>
+
+<main class="layout">
+
+  <!-- ============ LEFT : story + scene list ============ -->
+  <aside class="panel left-panel">
+    <div class="panel-head">
+      <h2><span class="step">1</span> Your Story</h2>
+    </div>
+    <textarea id="storyInput" placeholder="Once upon a time, a little girl found a tiny robot in the forest&#10;&#10;They became best friends and flew to the moon together..."></textarea>
+    <button id="btnGenerate" class="btn primary big">✨ Create Scenes from Story</button>
+    <div class="hint">Type any story or idea — WE Edits splits it into scenes and picks matching backgrounds, characters and timing automatically.</div>
+
+    <div class="panel-head scenes-head">
+      <h2><span class="step">2</span> Scenes <span id="sceneCount" class="pill">0</span></h2>
+      <button id="btnAddScene" class="btn small" title="Add an empty scene">+ Add</button>
+    </div>
+    <div id="sceneList" class="scene-list">
+      <div class="empty-state">Your scenes will appear here.</div>
+    </div>
+  </aside>
+
+  <!-- ============ CENTER : player ============ -->
+  <section class="panel center-panel">
+    <div class="stage-wrap">
+      <div id="stage" class="stage"></div>
+      <div id="stageBadge" class="stage-badge">Scene 1</div>
+      <div id="stageEmpty" class="stage-empty">
+        <div class="stage-empty-inner">
+          <div class="big-emoji">🖌️</div>
+          <p>Enter a story on the left and press<br><strong>“Create Scenes from Story”</strong></p>
+        </div>
+      </div>
+    </div>
+
+    <div class="player-controls">
+      <button id="btnPrev" class="icon-btn" title="Previous scene">⏮</button>
+      <button id="btnPlay" class="icon-btn play" title="Play / Pause (Space)">▶</button>
+      <button id="btnNext" class="icon-btn" title="Next scene">⏭</button>
+      <span id="timeLabel" class="time">0:00 / 0:00</span>
+      <div id="scrubber" class="scrubber" title="Click to seek">
+        <div id="scrubFill" class="scrub-fill"></div>
+        <div id="scrubMarkers" class="scrub-markers"></div>
+        <div id="scrubHead" class="scrub-head"></div>
+      </div>
+      <button id="btnRestart" class="icon-btn" title="Restart from the beginning">↺</button>
+    </div>
+
+    <div class="under-stage">
+      <div class="music-bar">
+        <span class="music-label">🎵 Music</span>
+        <select id="musicSelect" title="Background music track">
+          <option value="happy">Happy ukulele</option>
+          <option value="dreamy">Dreamy lullaby</option>
+          <option value="adventure">Epic adventure</option>
+          <option value="none">No music</option>
+        </select>
+        <input type="range" id="musicVolume" min="0" max="100" value="55" title="Music volume">
+        <label class="switch" title="Music on / off"><input type="checkbox" id="musicOn" checked><span></span></label>
+        <label class="switch" title="Subtitles on / off"><input type="checkbox" id="subsOn" checked><span></span> <em>Subtitles</em></label>
+      </div>
+      <div class="hint center-hint">💡 Press <kbd>Space</kbd> play/pause · <kbd>←</kbd><kbd>→</kbd> previous / next scene</div>
+    </div>
+  </section>
+
+  <!-- ============ RIGHT : scene editor ============ -->
+  <aside class="panel right-panel">
+    <div class="panel-head">
+      <h2><span class="step">3</span> Edit Scene <span id="editingLabel" class="pill">–</span></h2>
+    </div>
+    <div id="editorBody" class="editor-body">
+      <div class="empty-state">Select a scene to edit it.</div>
+    </div>
+  </aside>
+
+</main>
+
+<!-- ============ EXPORT MODAL ============ -->
+<div id="exportModal" class="modal hidden">
+  <div class="modal-card">
+    <h3 id="exportTitle">Exporting your video…</h3>
+    <div class="export-preview">
+      <canvas id="exportCanvas" width="1280" height="720"></canvas>
+    </div>
+    <div class="progress"><div id="exportBar"></div></div>
+    <div id="exportStatus" class="export-status">Preparing…</div>
+    <div class="export-actions">
+      <button id="btnCancelExport" class="btn ghost">Cancel</button>
+      <a id="btnDownload" class="btn primary hidden" download="we-edits-video.mp4">⬇ Download MP4</a>
+    </div>
+    <div class="warn">⚠️ Keep this tab visible while exporting — the video renders in real time (about as long as your video).</div>
+  </div>
+</div>
+
+<div id="toasts" class="toasts"></div>
+
+<script src="js/splitter.js"></script>
+<script src="js/scenes.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/exporter.js"></script>
+<script src="js/app.js"></script>
+<!-- PWA: offline shell (same service worker for both pages) -->
+<script>
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    });
+  }
+</script>
+</body>
+</html>

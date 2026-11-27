@@ -187,10 +187,34 @@ ai-animation-studio/
   everything is still there. JSON export/import lets you move work between
   computers.
 
-## ☁️ Going online later (not deployed yet)
+## ☁️ Going online (Render free tier)
 
-The app is a plain static frontend + one tiny Node server, so it fits free /
-low-cost hosting (e.g. Render, Railway, Fly.io free tiers for the server, or any
-static host for a serverless variant). Nothing has been deployed — ask when you
-are ready and we can pick an option together.
+The app is a plain static frontend + one tiny Node server (`server.js`), so it
+fits free hosting. The chosen host is **Render.com** because `/api/voice`,
+`/api/convert` (ffmpeg) and `/api/assets` need a real Node process — a plain
+static host (GitHub Pages/Netlify) can only serve the editor, not voice or MP4
+export.
+
+**Repo:** https://github.com/whyteemmanuel57-debug/we-edits-animation-studio
+
+**Deploy (once):**
+1. Push this repo to GitHub (already set up — `git push` from the project folder)
+2. On [render.com](https://render.com) → **New** → **Web Service** → connect the repo
+3. Render reads `render.yaml` automatically (build `npm install`, start `npm start`,
+   health check `/studio3d.html`, 1 GB disk)
+4. Deploy → your permanent URL looks like `https://we-edits-animation-studio-xxxx.onrender.com`
+
+**Honest free-tier limits (Render Free plan):**
+- 512 MB RAM, shared CPU — fine for **one person** editing, not a crowd
+- **Sleeps after ~15 min without traffic** — the first visit after sleep takes
+  **30–60 s** to wake up (subsequent visits are instant)
+- No uptime guarantee — free services restart occasionally
+- MP4 export runs at **real-time speed** on the server (a 30 s video takes ~30 s),
+  not instant GPU rendering
+- Voice (msedge-tts) and subtitles work, but audio is generated server-side and
+  cached per phrase
+
+**Logo:** the header shows a neutral 🎬 placeholder. To brand it, drop your own
+`logo.png` into `public/` (and optionally replace `public/icon.svg`,
+`public/icon-192.png`, `public/icon-512.png`) — no logo was invented for you.
 

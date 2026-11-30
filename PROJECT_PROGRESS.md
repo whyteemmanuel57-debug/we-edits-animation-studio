@@ -262,6 +262,25 @@ switch ratios in the top bar → **▶** → **⬇ Export MP4**.
   real-time export, no uptime guarantee)
 - API key used for setup can be deleted by the user (Render → Account Settings → API Keys)
 
+# 🎬 PART 6 · PHASE 5 — END-TO-END EXPORT TEST (2026-11-30, PASS)
+
+Full production chain on the deployed URL: **story → scene → real-time render →
+WebM (browser MediaRecorder) → server ffmpeg → downloadable MP4**.
+
+- Scene: "Luna waved to Max. Max laughed." (2 steps, 4.68 s, 1280×720, voice-over)
+- Export wall time 12.2 s (real-time render + voice prep + server convert)
+- WebM: VP8+Opus, 90 KB → MP4: **H.264 High 1280×720 + AAC 44.1 kHz stereo,
+  4.57 s** — matches the 4.68 s scene (was 27 s / 97 s stretched before fixes)
+- Two bugs found & fixed during this test (both committed + deployed):
+  1. `viewer.js` frame dt clamped to 0.1 s → export clock lagged behind the
+     recorder's wall-clock stamps → stretched file + audio desync on slow GPUs.
+     Fix: dt cap 2 s while the export buffer owns the frame.
+  2. `studio.js` `pickMime()` preferred VP9 → some browsers silently record
+     **0 bytes** for VP9 at HD (≥854 px wide) → "MP4 conversion failed".
+     Fix: VP8 first (universal WebM support), VP9 fallback.
+- Caveat disclosed: on a very slow machine the render is real-time, so export
+  takes about as long as the video (tab must stay visible — modal warns user).
+
 # ✅ PART 12 — RENDERED TESTS 1–8 (2026-11-27, all PASS)
 
 All tests ran in the real browser against `http://localhost:3000/studio3d.html`,

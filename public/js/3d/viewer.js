@@ -395,7 +395,14 @@ export function createViewer(canvas) {
     rafId = requestAnimationFrame(frame);
     if (document.hidden) return; // don't burn CPU in a background tab
 
-    const dt = lastTs ? Math.min(0.1, (ts - lastTs) / 1000) : 0.016;
+    /* dt clamp: 0.1s keeps editing playback smooth when a frame hiccups,
+       BUT the export recorder stamps frames with wall-clock time — if the
+       clock lags behind, the video stretches (16s scene → 97s file) and the
+       voice-over desyncs. While the export buffer owns the frame (exportMode)
+       allow up to 2s so the timeline always matches real time, even on a
+       slow GPU: the file may be choppy but stays the correct length/sync. */
+    const dtCap = exportBuffer ? 2 : 0.1;
+    const dt = lastTs ? Math.min(dtCap, (ts - lastTs) / 1000) : 0.016;
     lastTs = ts;
 
     /* camera tween */

@@ -248,6 +248,17 @@ const ACTION_RULES = [
 /* actions whose mouth moves (lip-sync window for the speaker) */
 const MOUTHY = new Set(['talk', 'gesture', 'laugh', 'cry', 'dance']);
 
+/* verbs that carry their own facial emotion — overrides the sentence
+   emotion so "shocked, then laughed" doesn't stay shocked all along */
+const ACTION_EXPRESSION = {
+  surprise: 'surprised',
+  laugh: 'happy',
+  dance: 'happy',
+  wave: 'happy',
+  nod: 'happy',
+  cry: 'sad'
+};
+
 /* rough duration each action needs to read clearly (seconds) */
 const STEP_W = {
   walk: 3.4, run: 2.6, dance: 3.4, cry: 2.6, laugh: 2.4, wave: 2.2,
@@ -695,7 +706,9 @@ export function buildScenesFromStoryboard(sb, { characters, mkId }) {
           speaker: g.speaker || null,      /* voice + gaze use this */
           charIndex,
           action: sub.action,
-          expression: g.expression,
+          /* emotion follows the ACTION when the verb implies one
+             ("…was shocked, then laughed" → surprised, then happy) */
+          expression: ACTION_EXPRESSION[sub.action] || g.expression,
           enter: !!sub.enter,
           /* Phase 5 · Test 3 — which object does this step involve?
              (pickup / handover steps get a real 3D prop in the hand) */

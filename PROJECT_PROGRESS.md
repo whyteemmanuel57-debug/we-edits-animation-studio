@@ -249,7 +249,20 @@ switch ratios in the top bar → **▶** → **⬇ Export MP4**.
 
 ---
 
-# 🧪 PART 12 — RENDERED TESTS 1–8 (2026-11-27, all PASS)
+# 🌐 PART 9 — DEPLOYED (2026-11-30)
+
+- **Permanent URL: https://we-edits-animation-studio.onrender.com** (Render free plan)
+- **Repo: https://github.com/whyteemmanuel57-debug/we-edits-animation-studio** (public, `main`)
+- Blueprint `render.yaml` (build/start/health-check/disk) — service created via Render API
+- **Production-verified:** 0 console errors · `/api/health` `ffmpeg:true, tts:true` ·
+  `/api/tts` → real 39 KB MP3 · `/api/convert` → valid H.264+AAC MP4 (1.01 s test clip) ·
+  PWA SW registers + controls · all character/prop/camera/ratio/emotion patterns green ·
+  full story→scene→playback flow works (6 steps, arc camera, gift prop)
+- Render free-tier limits disclosed in README (sleep after ~15 min idle, 512 MB RAM,
+  real-time export, no uptime guarantee)
+- API key used for setup can be deleted by the user (Render → Account Settings → API Keys)
+
+# ✅ PART 12 — RENDERED TESTS 1–8 (2026-11-27, all PASS)
 
 All tests ran in the real browser against `http://localhost:3000/studio3d.html`,
 on **rendered 3D output** (not storyboard text). 0 console errors throughout.

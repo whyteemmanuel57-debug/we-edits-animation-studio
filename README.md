@@ -196,13 +196,17 @@ static host (GitHub Pages/Netlify) can only serve the editor, not voice or MP4
 export.
 
 **Repo:** https://github.com/whyteemmanuel57-debug/we-edits-animation-studio
+**Permanent URL:** https://we-edits-animation-studio.onrender.com ✅ (deployed 2026-11-30)
 
-**Deploy (once):**
-1. Push this repo to GitHub (already set up — `git push` from the project folder)
-2. On [render.com](https://render.com) → **New** → **Web Service** → connect the repo
-3. Render reads `render.yaml` automatically (build `npm install`, start `npm start`,
-   health check `/studio3d.html`, 1 GB disk)
-4. Deploy → your permanent URL looks like `https://we-edits-animation-studio-xxxx.onrender.com`
+**Deploy (already done — kept here for re-deploys):**
+1. Push this repo to GitHub (`git push` from the project folder — Render auto-deploys on push)
+2. Render service reads `render.yaml` (build `npm install`, start `npm start`,
+   health check `/studio3d.html`, 1 GB disk, region Oregon)
+3. Dashboard: https://dashboard.render.com/web/srv-dc6kqjt6e07s73e9vqvg
+
+**Verified working in production:** page loads with 0 console errors, `/api/health`
+→ `{"ok":true,"ffmpeg":true,"tts":true}`, `/api/tts` returns real MP3 audio,
+`/api/convert` returns valid H.264+AAC MP4, PWA service worker registers.
 
 **Honest free-tier limits (Render Free plan):**
 - 512 MB RAM, shared CPU — fine for **one person** editing, not a crowd

@@ -1473,9 +1473,12 @@ function setCustomAspect(w, h) {
    EXPORT — record the 3D video → WebM → MP4
    ============================================================ */
 function pickMime() {
+  /* VP8 first: some browsers (incl. this environment) silently emit 0-byte
+     recordings for VP9 at HD resolutions (1280x720) while VP8 records fine.
+     VP8 has universal WebM support; VP9 stays as fallback. */
   const candidates = [
-    'video/webm;codecs=vp9,opus',
     'video/webm;codecs=vp8,opus',
+    'video/webm;codecs=vp9,opus',
     'video/webm'
   ];
   return candidates.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || null;

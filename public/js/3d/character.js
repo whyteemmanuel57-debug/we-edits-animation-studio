@@ -13,6 +13,7 @@
    ============================================================ */
 import * as THREE from 'three';
 import { makeMat } from './materials.js';
+import { tryBuildGLB } from './characterGLB.js';
 
 /* ---------------- option palettes ---------------- */
 export const SKIN_TONES = [
@@ -115,19 +116,20 @@ export function defaultParams(over = {}) {
     body: 'normal',
     age: 'adult',
     eyes: 'brown',
-    expression: 'happy'
+    expression: 'happy',
+    model: 'auto'          /* GLB actor: auto | man | woman | child | elderlyMan | robot */
   }, over);
 }
 
 /* ---------------- presets (reusable characters) ---------------- */
 export const PRESETS = [
-  { name: 'Luna',  params: { skin:'fair',   hairStyle:'long',     hairColor:'brown',  top:'yellow', bottom:'indigo',   shoes:'red',   body:'slim',   age:'child',  expression:'happy' } },
-  { name: 'Max',   params: { skin:'tan',    hairStyle:'spiky',    hairColor:'black',  top:'blue',   bottom:'khaki',    shoes:'white', body:'normal', age:'child',  expression:'neutral' } },
-  { name: 'Ada',   params: { skin:'deep',   hairStyle:'bun',      hairColor:'black',  top:'green',  bottom:'maroon',   shoes:'black', body:'slim',   age:'adult',  expression:'happy' } },
-  { name: 'Kai',   params: { skin:'olive',  hairStyle:'bob',      hairColor:'auburn', top:'purple', bottom:'denim',    shoes:'brown', body:'normal', age:'teen',   expression:'neutral' } },
-  { name: 'Sam',   params: { skin:'light',  hairStyle:'short',    hairColor:'gray',   top:'teal',   bottom:'brown',    shoes:'black', body:'chubby', age:'senior', expression:'happy' } },
-  { name: 'Nova',  params: { skin:'bronze', hairStyle:'curly',    hairColor:'pink',   top:'orange', bottom:'black',    shoes:'blue',  body:'chubby', age:'teen',   expression:'surprised' } },
-  { name: 'R0-B0', params: { skin:'robot',  hairStyle:'bald',     hairColor:'none',   top:'navy',   bottom:'gray',     shoes:'black', body:'normal', age:'adult',  expression:'neutral' } }
+  { name: 'Luna',  params: { skin:'fair',   hairStyle:'long',     hairColor:'brown',  top:'yellow', bottom:'indigo',   shoes:'red',   body:'slim',   age:'child',  expression:'happy',   model:'child' } },
+  { name: 'Max',   params: { skin:'tan',    hairStyle:'spiky',    hairColor:'black',  top:'blue',   bottom:'khaki',    shoes:'white', body:'normal', age:'child',  expression:'neutral', model:'child' } },
+  { name: 'Ada',   params: { skin:'deep',   hairStyle:'bun',      hairColor:'black',  top:'green',  bottom:'maroon',   shoes:'black', body:'slim',   age:'adult',  expression:'happy',   model:'woman' } },
+  { name: 'Kai',   params: { skin:'olive',  hairStyle:'bob',      hairColor:'auburn', top:'purple', bottom:'denim',    shoes:'brown', body:'normal', age:'teen',   expression:'neutral', model:'woman' } },
+  { name: 'Sam',   params: { skin:'light',  hairStyle:'short',    hairColor:'gray',   top:'teal',   bottom:'brown',    shoes:'black', body:'chubby', age:'senior', expression:'happy',   model:'elderlyMan' } },
+  { name: 'Nova',  params: { skin:'bronze', hairStyle:'curly',    hairColor:'pink',   top:'orange', bottom:'black',    shoes:'blue',  body:'chubby', age:'teen',   expression:'surprised', model:'woman' } },
+  { name: 'R0-B0', params: { skin:'robot',  hairStyle:'bald',     hairColor:'none',   top:'navy',   bottom:'gray',     shoes:'black', body:'normal', age:'adult',  expression:'neutral', model:'robot' } }
 ];
 
 /* ---------------- tiny helpers ---------------- */
@@ -159,8 +161,35 @@ function hashStr(str) {
 
 /* ============================================================
    buildCharacter — creates the whole character
+   ------------------------------------------------------------
+   Phase: CINEMATIC 3D. First try the high-detail rigged GLB
+   actor (loaded by characterGLB.js); if it isn't preloaded yet
+   or the parameters ask for something unsupported, fall back
+   to the original procedural builder so nothing ever breaks.
    ============================================================ */
 export function buildCharacter(rawParams) {
+  const glb = tryBuildGLB(rawParams);
+  if (glb) return glb;
+  return buildPrimitiveCharacter(rawParams);
+}
+
+/* adult primitive height in metres — used to convert animation
+   deltas (authored in primitive units) into real-world metres */
+let _primH = null;
+export function primHeight() {
+  if (_primH == null) {
+    try {
+      const a = buildPrimitiveCharacter(defaultParams());
+      const box = new THREE.Box3().setFromObject(a.group);
+      _primH = Math.max(0.5, box.max.y - box.min.y);
+      a.dispose();
+    } catch (e) { _primH = 1.35; }
+  }
+  return _primH;
+}
+
+/* the original procedural ("digital LEGO") builder */
+function buildPrimitiveCharacter(rawParams) {
   const p = defaultParams(rawParams);
 
   const skinHex   = hexOf(SKIN_TONES, p.skin, '#f6c39a');

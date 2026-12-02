@@ -304,3 +304,56 @@ missing story verbs. Both re-verified after the fix.
 metrics exact, props floor→giver→receiver, camera dolly wide→framed→reset, playback 0:00→0:03
 with camera motion + pause, PWA (manifest MIME, SW registered+controlling, 27 assets cached),
 responsive (media rules parse, no overflow at 816 px), cross-reload persistence.
+
+# §14. VISUAL QUALITY UPGRADE — CINEMATIC 3D (2026-12-02)
+
+**Goal (user mandate):** replace toy-like low-poly primitive characters with a
+professional, cinematic 3D look — natural-proportioned rigged humans, modelled
+environments, PBR + HDRI lighting, quality tiers — without breaking any of the
+13 completed PARTs.
+
+## Characters
+- 5 rigged GLB humans staged in `public/assets/models/`
+  (man / woman / child / elderly-man / robot, 12–13 MB each, CC0/CC-BY-ok only;
+  Ready Player Me was DNS-blocked and paid assets were rejected).
+- `characterGLB.js` is a **GLB adapter behind the existing `rig` contract** —
+  every old consumer (expressions, dialogue, lip-sync, props, sit/stand,
+  storyboard) works unchanged. Two parallel joint systems:
+  `rig.*` = prim-space proxies (animation writes here) → `flush()` retargets to
+  the real 54-bone skeleton (`grabWorld = Wp·Wr`).
+- **Bug fixed: 100× unit bug** (Grab3D armature scale 0.01) — world-delta math +
+  face/hand anchors via inverse matrices.
+- **Bug fixed: A-pose arm correction never applied** — the loop destructured the
+  *proxy* name from `BONE_MAP` instead of the bone name, so `bn !== 'LeftArm'`
+  matched nothing. Corrected: arms now hang at 6–13° (was 29–40°).
+- Face rig tuned through fix1→fix7 head captures: eyes/brows/mouth all aligned
+  to the painted face (final params in `MODEL_LIST`, `dx 0.004 / dy −0.0085`).
+
+## Environments + lighting
+- `environments.js`: async `UPGRADES` (park/street) swap GLB props + PBR
+  ground/path/concrete textures over the sync primitive fallback; `envPropsReady()`
+  lets callers await them; GLB bench keeps `SEATS` sit-anchors in sync.
+  Poly Haven **CC0**: bench, hydrant, bin, lamp, shrub, grass clumps, nettles,
+  2 dead-tree trunks, 6 ground textures.
+- `viewer.js`: **HDRI IBL** (`sky_autumn_park.hdr`, PMREM) for outdoor envs +
+  sun/rim/fill rig, `whenReady()`, `setEnvDirty()`.
+- **4 quality tiers** (draft 1/512 · standard 1/1024 · high dpr/2 2048 ·
+  cinematic min(dpr,2) 4096); legacy `preview`/`final` migrate automatically;
+  exports always render at `cinematic`; dropdown in `studio3d.html`.
+
+## Verified rendered output (not plans)
+- `park-verify.jpg` — 2 detailed humans walking a textured park with GLB bench,
+  shrubs, grass, hydrant, HDRI autumn treeline. 0 console errors.
+- `park-walk.mp4` — 60-frame (2 s) walk cycle rendered from the same scene.
+- `studio-regression.jpg` — studio app itself: characters render, quality
+  dropdown = draft/standard/high/cinematic, default `standard`.
+- Before/after: baseline was a flat-colour primitive preview; the new output is
+  photographically lit with real shadows, PBR ground and PBR props.
+
+## Housekeeping
+- Deleted 418 MB of unused staging assets (44 candidate GLBs, duplicate prop
+  folders, unused textures); SW `we-edits-v2` precaches `characterGLB.js`,
+  `GLTFLoader.js`, `HDRLoader.js`.
+- Known limits (unchanged, PART 10): Render free 512 MB / sleeps ~15 min,
+  real-time MP4 export, local TTS cache, ~5 MB localStorage, no auth.
+

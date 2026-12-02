@@ -8,7 +8,7 @@
    To release an update: bump VERSION below. Old caches are
    deleted on activate, so users pick up new files next visit.
    ============================================================ */
-const VERSION = 'we-edits-v1';
+const VERSION = 'we-edits-v2';
 const PRECACHE = [
   '/',
   '/index.html',
@@ -27,6 +27,7 @@ const PRECACHE = [
   '/js/3d/viewer.js',
   '/js/3d/storyboard.js',
   '/js/3d/character.js',
+  '/js/3d/characterGLB.js',
   '/js/3d/animations.js',
   '/js/3d/materials.js',
   '/js/3d/environments.js',
@@ -34,7 +35,9 @@ const PRECACHE = [
   '/vendor/three/three.module.js',
   '/vendor/three/three.core.js',
   '/vendor/three/addons/controls/OrbitControls.js',
-  '/vendor/three/addons/environments/RoomEnvironment.js'
+  '/vendor/three/addons/environments/RoomEnvironment.js',
+  '/vendor/three/addons/loaders/GLTFLoader.js',
+  '/vendor/three/addons/loaders/HDRLoader.js'
 ];
 
 self.addEventListener('install', (e) => {

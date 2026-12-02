@@ -7,6 +7,9 @@ cache/
 *.log
 npm-debug.log*
 
+# dev test captures (posted by /api/dev/shot)
+public/_shots/
+
 # user uploads / local assets (never committed)
 public/logo.png
 public/music/*.mp3

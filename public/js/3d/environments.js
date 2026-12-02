@@ -8,7 +8,128 @@
    buildEnvironment(id) → THREE.Group (cached & reused)
    ============================================================ */
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { makeMat } from './materials.js';
+
+/* ============================================================
+   GLB prop library + textured ground (cinematic upgrade)
+   ------------------------------------------------------------
+   All CC0 sources (Poly Haven). Loaded lazily after the scene
+   shell is built, so buildEnvironment() stays synchronous and
+   the primitive version is always the instant fallback.
+   ============================================================ */
+const PROP_FILES = {
+  bench:    '/assets/env/bench/modular_street_seating_1k.gltf',
+  hydrant:  '/assets/env/hydrant/fire_hydrant_1k.gltf',
+  trashcan: '/assets/env/trashcan/metal_trash_can_1k.gltf',
+  lamp:     '/assets/env/street_lamp_01/street_lamp_01_1k.gltf',
+  shrub:    '/assets/env/shrub_01/shrub_01_1k.gltf',
+  grass:    '/assets/env/grass/grass_medium_01_1k.gltf',
+  tree1:    '/assets/env/dead_tree_trunk/dead_tree_trunk_1k.gltf',
+  tree2:    '/assets/env/dead_tree_trunk_02/dead_tree_trunk_02_1k.gltf',
+  nettle:   '/assets/env/nettle_plant/nettle_plant_1k.gltf'
+};
+const TEX_FILES = {
+  grassDiff: '/assets/env/tex/leafy_grass_diff_1k.jpg',
+  grassNor:  '/assets/env/tex/leafy_grass_nor_gl_1k.jpg',
+  groundDiff:'/assets/env/tex/grass_ground_diff_1k.jpg',
+  groundNor: '/assets/env/tex/grass_ground_nor_gl_1k.jpg',
+  pathDiff:  '/assets/env/tex/grass_path_2_diff_1k.jpg',
+  pathNor:   '/assets/env/tex/grass_path_2_nor_gl_1k.jpg',
+  concDiff:  '/assets/env/tex/concrete_diff_1k.jpg',
+  concNor:   '/assets/env/tex/concrete_nor_gl_1k.jpg'
+};
+
+/* Poly Haven files bundle several variants (aged/rust/LOD) as separate
+   root nodes — keep exactly one variant per prop. */
+const PROP_FILTER = {
+  hydrant:  (n) => !n.includes('_aged'),
+  trashcan: (n) => !n.includes('_rust'),
+  grass:    (n) => n === 'grass_medium_01_mid_a_LOD0',
+  nettle:   (n) => n === 'nettle_plant_medium_a_LOD0'
+};
+
+const gltfLoader = new GLTFLoader();
+const texLoader = new THREE.TextureLoader();
+const propCache = new Map();
+const texCache = new Map();
+
+function loadProp(id) {
+  if (!PROP_FILES[id]) return Promise.resolve(null);
+  if (!propCache.has(id)) {
+    propCache.set(id, new Promise((res) => {
+      gltfLoader.load(PROP_FILES[id], (g) => {
+        const root = g.scene;
+        const keep = PROP_FILTER[id];
+        if (keep) {
+          [...root.children].forEach(c => { if (!keep(c.name)) root.remove(c); });
+        }
+        root.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+        res(root);
+      }, undefined, () => res(null));   /* any failure → primitive fallback */
+    }));
+  }
+  return propCache.get(id);
+}
+function loadTex(key, repeat, srgb) {
+  if (!TEX_FILES[key]) return Promise.resolve(null);
+  if (!texCache.has(key)) {
+    texCache.set(key, new Promise((res) => {
+      texLoader.load(TEX_FILES[key], (t) => {
+        t.wrapS = t.wrapT = THREE.RepeatWrapping;
+        if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+        t.anisotropy = 4;
+        res(t);
+      }, undefined, () => res(null));
+    }));
+  }
+  return texCache.get(key).then((t) => {
+    if (!t) return null;
+    const c = t.clone();                 /* per-use repeat without races */
+    c.needsUpdate = true;
+    c.repeat.set(repeat[0], repeat[1]);
+    c.wrapS = c.wrapT = THREE.RepeatWrapping;
+    if (srgb) c.colorSpace = THREE.SRGBColorSpace;
+    return c;
+  });
+}
+/* normalise any prop to a target world height, feet on y=0 */
+function fitToHeight(obj, h) {
+  const box = new THREE.Box3().setFromObject(obj);
+  const size = box.getSize(new THREE.Vector3());
+  if (!isFinite(size.y) || size.y <= 0) return;
+  const s = h / size.y;
+  obj.scale.setScalar(s);
+  box.setFromObject(obj);
+  obj.position.y -= box.min.y;           /* ground the prop */
+}
+/* normalise by the longest HORIZONTAL dimension (fallen logs, benches) */
+function fitToLength(obj, len) {
+  const box = new THREE.Box3().setFromObject(obj);
+  const size = box.getSize(new THREE.Vector3());
+  const m = Math.max(size.x, size.z);
+  if (!isFinite(m) || m <= 0) return;
+  obj.scale.setScalar(len / m);
+  box.setFromObject(obj);
+  obj.position.y -= box.min.y;
+}
+/* clone a cached prop into the scene — fit: {h} height or {len} length */
+function place(g, src, x, z, ry = 0, fit = 0) {
+  if (!src) return null;
+  const c = src.clone(true);
+  if (typeof fit === 'object' && fit.len) fitToLength(c, fit.len);
+  else if (fit) fitToHeight(c, fit);
+  c.position.x = x; c.position.z = z;
+  c.rotation.y = ry;
+  g.add(c);
+  return c;
+}
+
+/* async upgrades per environment — run after the sync builder */
+const upgradePromises = new Map();
+let envDirty = null;
+export function setEnvDirty(fn) { envDirty = fn; }
+export function envPropsReady(id) { return upgradePromises.get(id) || Promise.resolve(); }
 
 export const ENVIRONMENTS = [
   { id: 'studio',     label: '🎞️ Studio',     icon: '🎞️' },
@@ -40,9 +161,9 @@ export const ENV_LIGHT = {
   kitchen:    { sun: [3, 5.5, 2.5], sunHex: '#fff7ee', sunI: 1.7, hemiSky: '#ffffff', hemiGnd: '#a09a96', hemiI: 0.6,  fillI: 0.35, fog: null,    exposure: 1.04 },
   office:     { sun: [3, 6, 3],     sunHex: '#f4f8ff', sunI: 1.7, hemiSky: '#f0f5ff', hemiGnd: '#8b8f99', hemiI: 0.6,  fillI: 0.35, fog: null,    exposure: 1.0 },
   school:     { sun: [3, 5, 3],     sunHex: '#fff4e0', sunI: 1.6, hemiSky: '#eaf6ff', hemiGnd: '#96866a', hemiI: 0.55, fillI: 0.35, fog: null,    exposure: 1.03 },
-  street:     { sun: [5, 6, 4],     sunHex: '#fff0d0', sunI: 1.9, hemiSky: '#cfe8ff', hemiGnd: '#7a7a72', hemiI: 0.6,  fillI: 0.35, fog: [34, 95],  exposure: 1.06 },
+  street:     { sun: [5, 6, 4],     sunHex: '#fff0d0', sunI: 1.9, hemiSky: '#cfe8ff', hemiGnd: '#7a7a72', hemiI: 0.6,  fillI: 0.35, fog: [34, 95],  exposure: 1.06, rimI: 0.55 },
   shop:       { sun: [3, 5, 3],     sunHex: '#fff3e2', sunI: 1.6, hemiSky: '#fff0dd', hemiGnd: '#9a8a74', hemiI: 0.55, fillI: 0.35, fog: null,    exposure: 1.03 },
-  park:       { sun: [4.5, 7, 3],   sunHex: '#fff2cf', sunI: 2.0, hemiSky: '#d6f0ff', hemiGnd: '#6f9a58', hemiI: 0.62, fillI: 0.35, fog: [36, 110], exposure: 1.07 }
+  park:       { sun: [6, 5.5, 4],   sunHex: '#fff2cf', sunI: 2.7, hemiSky: '#d6f0ff', hemiGnd: '#6f9a58', hemiI: 0.42, fillI: 0.28, fog: [36, 110], exposure: 1.07, rimI: 0.6 }
 };
 
 /* ============================================================
@@ -111,10 +232,13 @@ function windowOnWall(g, x, y, z, ry = 0) {
   g.add(w);
 }
 function tree(g, x, z, s = 1) {
-  cyl(0.09 * s, 0.13 * s, 1 * s, '#7a4a21', x, 0.5 * s, z, g, 7);
-  sph(0.55 * s, '#3faa4f', x, 1.25 * s, z, g, 9);
-  sph(0.4 * s, '#4cc25e', x + 0.3 * s, 1.05 * s, z + 0.1 * s, g, 8);
-  sph(0.36 * s, '#37963f', x - 0.28 * s, 1.1 * s, z - 0.08 * s, g, 8);
+  const t = new THREE.Group();
+  cyl(0.09 * s, 0.13 * s, 1 * s, '#7a4a21', x, 0.5 * s, z, t, 7);
+  sph(0.55 * s, '#3faa4f', x, 1.25 * s, z, t, 9);
+  sph(0.4 * s, '#4cc25e', x + 0.3 * s, 1.05 * s, z + 0.1 * s, t, 8);
+  sph(0.36 * s, '#37963f', x - 0.28 * s, 1.1 * s, z - 0.08 * s, t, 8);
+  g.add(t);
+  return t;
 }
 function plant(g, x, z) {
   cyl(0.13, 0.1, 0.24, '#d9825f', x, 0.12, z, g, 8);
@@ -298,15 +422,17 @@ const BUILDERS = {
     for (const [bx, by, bz, cols] of [[-4.6, 1.4, -3.88, 3], [-4.6, 3, -3.88, 3], [3.6, 1.6, -3.68, 3], [3.6, 3.4, -3.68, 3], [-0.8, 1.6, -4.28, 2]]) {
       for (let c = 0; c < cols; c++) box(0.55, 0.7, 0.06, '#ffe9a8', bx - 0.9 + c * 0.9, by, bz, 0, g, false);
     }
-    // lampposts
+    // lampposts (primitive fallback — replaced by the GLB lamp)
+    const fbLamps = new THREE.Group();
     for (const lx of [-2.6, 2.6]) {
-      cyl(0.06, 0.09, 3, '#4a4a55', lx, 1.5, 2.9, g, 8);
-      sph(0.16, '#ffd98a', lx, 3.1, 2.9, g, 8, 'glow');
+      cyl(0.06, 0.09, 3, '#4a4a55', lx, 1.5, 2.9, fbLamps, 8);
+      sph(0.16, '#ffd98a', lx, 3.1, 2.9, fbLamps, 8, 'glow');
     }
+    g.add(fbLamps);
     // trees behind sidewalks
-    tree(g, -6.4, -2.4, 0.9);
-    tree(g, 6.2, -2.6, 0.85);
-    tree(g, 6.5, 2.6, 0.8);
+    const fbTrees = [tree(g, -6.4, -2.4, 0.9), tree(g, 6.2, -2.6, 0.85), tree(g, 6.5, 2.6, 0.8)];
+
+    g.userData.streetRefs = { ground: grass, fbLamps, fbTrees };
   },
 
   shop(g) {
@@ -339,37 +465,45 @@ const BUILDERS = {
   },
 
   park(g) {
-    const grass = new THREE.Mesh(new THREE.PlaneGeometry(18, 18), mat('#7ec850'));
+    const grass = new THREE.Mesh(new THREE.PlaneGeometry(80, 80), mat('#7ec850'));
     grass.rotation.x = -Math.PI / 2; grass.receiveShadow = true; g.add(grass);
     // path
-    const path = new THREE.Mesh(new THREE.PlaneGeometry(3, 18), mat('#e0c9a0'));
+    const path = new THREE.Mesh(new THREE.PlaneGeometry(3, 80), mat('#e0c9a0'));
     path.rotation.x = -Math.PI / 2; path.position.y = 0.015; path.receiveShadow = true; g.add(path);
-    // trees
-    tree(g, -4, -3.5, 1.15);
-    tree(g, 4.2, -3, 1.05);
-    tree(g, -4.6, 2.5, 0.95);
-    tree(g, 4.8, 3, 1.1);
-    tree(g, -2.6, -6, 0.9);
+    // trees (primitive fallback — replaced by GLB trunks when they load)
+    const fbTrees = [
+      tree(g, -4, -3.5, 1.15),
+      tree(g, 4.2, -3, 1.05),
+      tree(g, -4.6, 2.5, 0.95),
+      tree(g, 4.8, 3, 1.1),
+      tree(g, -2.6, -6, 0.9)
+    ];
     // bench
-    box(1.7, 0.1, 0.5, '#9a6b45', -2.4, 0.48, -0.8, 0.3, g);
-    box(1.7, 0.5, 0.08, '#9a6b45', -2.32, 0.8, -1.04, 0.3, g);
-    box(0.1, 0.45, 0.45, '#4a4a55', -3.1, 0.22, -0.55, 0.3, g);
-    box(0.1, 0.45, 0.45, '#4a4a55', -1.7, 0.22, -1.02, 0.3, g);
-    // fountain
-    cyl(1.1, 1.2, 0.4, '#c9ced8', 2.6, 0.2, 1.8, g, 18);
-    const water = new THREE.Mesh(new THREE.CircleGeometry(0.95, 18), mat('#6ec6ff'));
-    water.rotation.x = -Math.PI / 2; water.position.set(2.6, 0.41, 1.8); g.add(water);
-    cyl(0.12, 0.16, 0.7, '#c9ced8', 2.6, 0.7, 1.8, g, 10);
-    sph(0.18, '#6ec6ff', 2.6, 1.1, 1.8, g, 9);
-    // flowers
-    const fcolors = ['#ef476f', '#ffd166', '#8338ec', '#ff70a6'];
-    for (let i = 0; i < 12; i++) {
-      const a = (i / 12) * Math.PI * 2;
-      sph(0.09, fcolors[i % 4], Math.cos(a) * 5.5, 0.09, Math.sin(a) * 4.5 - 1, g, 7);
-    }
-    // picnic blanket
-    box(1.6, 0.03, 1.6, '#ef476f', 0.6, 0.02, -3, 0.5, g, false);
-    box(1.6, 0.035, 0.4, '#ffffff', 0.6, 0.025, -3, 0.5, g, false);
+    const benchG = new THREE.Group();
+    box(1.7, 0.1, 0.5, '#9a6b45', -2.4, 0.48, -0.8, 0.3, benchG);
+    box(1.7, 0.5, 0.08, '#9a6b45', -2.32, 0.8, -1.04, 0.3, benchG);
+    box(0.1, 0.45, 0.45, '#4a4a55', -3.1, 0.22, -0.55, 0.3, benchG);
+    box(0.1, 0.45, 0.45, '#4a4a55', -1.7, 0.22, -1.02, 0.3, benchG);
+    g.add(benchG);
+    // fountain — low stone basin + reflective water (textured in the upgrade)
+    const fount = new THREE.Group();
+    fount.position.set(4.6, 0, -2.4);   /* back-right: background depth, never blocks the cast */
+    const basin = cyl(1.15, 1.28, 0.36, '#a8adb3', 0, 0.18, 0, fount, 26);
+    const water = new THREE.Mesh(new THREE.CircleGeometry(1.0, 26),
+      new THREE.MeshStandardMaterial({ color: '#2f7f96', roughness: 0.12, metalness: 0.1 }));
+    water.rotation.x = -Math.PI / 2; water.position.y = 0.34; water.receiveShadow = true;
+    fount.add(water);
+    const fcol = cyl(0.13, 0.17, 0.6, '#9aa0a6', 0, 0.62, 0, fount, 14);
+    const fbowl = cyl(0.32, 0.1, 0.14, '#a8adb3', 0, 0.97, 0, fount, 16);
+    g.add(fount);
+    // flowers → replaced by real plants in the GLB upgrade
+    // picnic blanket — muted wool plaid, not toy pink
+    box(1.6, 0.03, 1.6, '#9c4a44', -1.4, 0.02, 3.4, 0.4, g, false);
+    box(1.6, 0.035, 0.34, '#e8d9bd', -1.4, 0.025, 3.4, 0.4, g, false);
+    box(0.34, 0.035, 1.6, '#e8d9bd', -1.4, 0.025, 3.4, 0.4, g, false);
+
+    /* refs for the async GLB upgrade */
+    g.userData.parkRefs = { ground: grass, path, fbTrees, benchG, fount: { stone: [basin, fcol, fbowl], water } };
   }
 };
 
@@ -402,6 +536,144 @@ export const SEATS = {
   ]
 };
 
+/* ============================================================
+   ASYNC GLB / TEXTURE UPGRADES
+   ------------------------------------------------------------
+   The builders above create the scene instantly (primitive
+   fallback). These upgrades then swap in real models, PBR
+   ground textures and props once the files are local.
+   ============================================================ */
+
+async function upgradePark(g) {
+  const R = g.userData.parkRefs;
+  if (!R) return;
+  const [bench, shrub, grassClump, tree1, tree2, nettle,
+         gDiff, gNor, pDiff, pNor] = await Promise.all([
+    loadProp('bench'), loadProp('shrub'),
+    loadProp('grass'), loadProp('tree1'), loadProp('tree2'), loadProp('nettle'),
+    loadTex('groundDiff', [26, 26], true), loadTex('groundNor', [26, 26], false),
+    loadTex('pathDiff', [1, 26], true), loadTex('pathNor', [1, 26], false)
+  ]);
+
+  /* --- PBR ground + path --- */
+  if (gDiff) {
+    R.ground.material = new THREE.MeshStandardMaterial({
+      map: gDiff, normalMap: gNor || null, roughness: 1, metalness: 0,
+      color: '#a8d188'                 /* tint the dry grass photo back to lush green */
+    });
+    R.ground.receiveShadow = true;
+  }
+  if (pDiff) {
+    R.path.material = new THREE.MeshStandardMaterial({
+      map: pDiff, normalMap: pNor || null, roughness: 1, metalness: 0,
+      color: '#d9c39a'                /* warm the gravel toward sunlit earth */
+    });
+    R.path.position.y = 0.02;             /* keep above the textured grass */
+    R.path.receiveShadow = true;
+  }
+
+  /* --- real park bench (keeps the SEATS sit-anchor in sync) --- */
+  if (bench) {
+    const b = bench.clone(true);
+    b.position.set(-3.4, 0, -2.6);
+    b.rotation.y = 0.55;
+    g.add(b);
+    /* find the seat node → sit anchor exactly on it */
+    let seatNode = null;
+    b.traverse(o => { if (!seatNode && o.name === 'seat') seatNode = o; });
+    if (seatNode) {
+      seatNode.updateWorldMatrix(true, false);
+      const wp = new THREE.Vector3().setFromMatrixPosition(seatNode.matrixWorld);
+      /* raycast down onto the bench for the true seat height */
+      const rc = new THREE.Raycaster(new THREE.Vector3(wp.x, 2, wp.z), new THREE.Vector3(0, -1, 0));
+      const hits = rc.intersectObject(b, true);
+      const S = SEATS.park && SEATS.park[0];
+      if (S) {
+        S.x = wp.x; S.z = wp.z;
+        if (hits.length) S.T = hits[0].point.y + 0.01;
+      }
+    }
+    R.benchG.visible = false;             /* primitive bench retires */
+  }
+
+  /* --- autumn logs/trees replace the green sphere trees --- */
+  if (tree1 || tree2) {
+    R.fbTrees.forEach(t => { t.visible = false; });
+    place(g, tree1, -4.6, -4.6, 0.6, { len: 4.6 });
+    place(g, tree2, 5.2, -4.4, -1.9, { len: 4.0 });
+    place(g, tree1, -5.6, 2.8, 2.6, { len: 3.6 });
+  }
+
+  /* --- shrubs, grass clumps, nettles along the path --- */
+  if (shrub) {
+    place(g, shrub, -3.2, -1.9, 0.4, 0.95);
+    place(g, shrub, 3.6, -2.4, 2.1, 0.8);
+    place(g, shrub, -4.4, 1.2, 1.2, 1.05);
+    place(g, shrub, 4.6, 1.6, -0.6, 0.85);
+    place(g, shrub, 2.2, 4.4, 2.8, 0.9);
+  }
+  if (grassClump) {
+    const spots = [[-1.9, -4.5], [1.9, -3.2], [-1.8, 1.4], [1.85, 2.6], [-2.1, 4.6],
+                   [2.2, 0.4], [-1.9, -1.2], [3.2, 3.6], [-3.6, -0.4], [4.2, -0.8]];
+    spots.forEach(([x, z], i) => place(g, grassClump, x, z, i * 1.7, 0.32 + (i % 3) * 0.06));
+  }
+  if (nettle) {
+    place(g, nettle, -2.6, -5.4, 0.5, 0.5);
+    place(g, nettle, 2.7, -5.0, 2.2, 0.45);
+    place(g, nettle, -5.4, -1.4, 1.1, 0.55);
+    place(g, nettle, 5.4, 0.6, -0.8, 0.5);
+  }
+
+  /* --- street furniture: lamp + hydrant + bin --- */
+  const [lamp2, hydrant, trash, conc, concN] = await Promise.all([
+    loadProp('lamp'), loadProp('hydrant'), loadProp('trashcan'),
+    loadTex('concDiff', [3, 1.5], true), loadTex('concNor', [3, 1.5], false)
+  ]);
+
+  /* --- fountain: real concrete instead of flat grey --- */
+  if (conc && R.fount) {
+    R.fount.stone.forEach(m => {
+      m.material = new THREE.MeshStandardMaterial({
+        map: conc, normalMap: concN || null, roughness: 0.92, metalness: 0
+      });
+      m.receiveShadow = true;
+    });
+  }
+
+  if (lamp2) {
+    place(g, lamp2, 3.4, -4.6, -0.4, 3.4);
+    place(g, lamp2, -3.6, 4.8, 2.7, 3.4);
+  }
+  if (hydrant) place(g, hydrant, 2.1, -1.6, 0.7, 0.72);
+  if (trash) place(g, trash, -2.05, -3.4, 0.3, 0.92);
+}
+
+async function upgradeStreet(g) {
+  const R = g.userData.streetRefs;
+  if (!R) return;
+  const [lamp, hydrant, trash, shrub, gDiff] = await Promise.all([
+    loadProp('lamp'), loadProp('hydrant'), loadProp('trashcan'),
+    loadProp('shrub'), loadTex('grassDiff', [5, 5], true)
+  ]);
+  if (gDiff) {
+    R.ground.material = new THREE.MeshStandardMaterial({ map: gDiff, roughness: 1, metalness: 0 });
+    R.ground.receiveShadow = true;
+  }
+  if (lamp) {
+    R.fbLamps.visible = false;
+    place(g, lamp, -2.6, 2.9, Math.PI, 3.6);
+    place(g, lamp, 2.6, 2.9, Math.PI, 3.6);
+  }
+  if (hydrant) place(g, hydrant, -4.4, 2.6, 0.4, 0.72);
+  if (trash) place(g, trash, 4.6, 2.7, -0.5, 0.92);
+  if (shrub) {
+    place(g, shrub, -5.6, -2.2, 0.8, 0.9);
+    place(g, shrub, 5.8, -2.4, 2.4, 0.85);
+  }
+}
+
+const UPGRADES = { park: upgradePark, street: upgradeStreet };
+
 /* ---------------- cache (build once, reuse forever) ---------------- */
 const cache = new Map();
 
@@ -412,5 +684,11 @@ export function buildEnvironment(id) {
   const fn = BUILDERS[id] || BUILDERS.studio;
   fn(g);
   cache.set(id, g);
+  /* kick off the GLB/texture upgrade once; notify the viewer when done */
+  if (UPGRADES[id] && !upgradePromises.has(id)) {
+    upgradePromises.set(id, UPGRADES[id](g)
+      .catch(() => {})
+      .then(() => { if (envDirty) envDirty(); }));
+  }
   return g;
 }

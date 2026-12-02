@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WE Edits · GLB Rig &amp; Face Test</title>
+<script type="importmap">
+{ "imports": {
+    "three": "/vendor/three/three.module.js",
+    "three/addons/": "/vendor/three/addons/"
+} }
+</script>
+<style>
+  html,body { margin:0; height:100%; overflow:hidden; background:#dfe4ec; font-family:system-ui,sans-serif; }
+  #gl { display:block; width:100%; height:100%; }
+  #hud { position:fixed; left:8px; top:8px; font-size:12px; color:#14161d;
+         background:rgba(255,255,255,.88); padding:5px 10px; border-radius:6px; line-height:1.5; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="hud">loading…</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { preloadGLBCharacters, tryBuildGLB, MODEL_LIST } from '/js/3d/characterGLB.js';
+import { applyAnimation } from '/js/3d/animations.js';
+
+const qs = new URLSearchParams(location.search);
+const models = (qs.get('models') || 'man').split(',').map(s => s.trim()).filter(Boolean);
+const animName = qs.get('anim') || 'idle';
+const expr = qs.get('expr') || 'happy';
+const camMode = qs.get('cam') || 'full';
+const noFlush = qs.get('nof') === '1';
+
+/* face-tuning overrides (?fx=0.01&fy=0.07&fz=0&fs=0.72&fry=0) */
+function applyFaceOverride(id) {
+  const entry = MODEL_LIST.find(m => m.id === id);
+  if (!entry) return;
+  if (qs.get('fx') != null) entry.face.dx = +qs.get('fx');
+  if (qs.get('fy') != null) entry.face.dy = +qs.get('fy');
+  if (qs.get('fz') != null) entry.face.dz = +qs.get('fz');
+  if (qs.get('fs') != null) entry.face.s = +qs.get('fs');
+  if (qs.get('fry') != null) entry.face.ry = +qs.get('fry');
+}
+models.forEach(applyFaceOverride);
+
+const canvas = document.getElementById('gl');
+const hud = document.getElementById('hud');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(1.5, devicePixelRatio));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xdfe4ec);
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 200);
+camera.position.set(2.6, 1.6, 3.6);
+const controls = new OrbitControls(camera, canvas);
+controls.target.set(0, 1.0, 0);
+
+const key = new THREE.DirectionalLight(0xfff4e5, 2.6);
+key.position.set(3.5, 6, 4);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.camera.left = -6; key.shadow.camera.right = 6;
+key.shadow.camera.top = 6; key.shadow.camera.bottom = -6;
+key.shadow.bias = -0.0004;
+scene.add(key);
+scene.add(new THREE.DirectionalLight(0xcfe0ff, 0.7).translateX(-4).translateY(3).translateZ(-3));
+scene.add(new THREE.HemisphereLight(0xffffff, 0x9aa3b2, 0.45));
+
+const ground = new THREE.Mesh(
+  new THREE.CircleGeometry(40, 48),
+  new THREE.MeshStandardMaterial({ color: 0xb9c2b0, roughness: 0.96, metalness: 0 }));
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+
+const hudErr = (e) => { hud.textContent = 'ERROR: ' + (e && e.message ? e.message : e); };
+
+let actors = [];
+let t = 0;
+
+async function build() {
+  hud.textContent = 'loading models…';
+  await preloadGLBCharacters();
+  const spacing = 1.0;
+  models.forEach((id, i) => {
+    const a = tryBuildGLB({ name: id, model: id, expression: expr, age: id === 'child' ? 'child' : 'adult' });
+    if (!a) { hudErr('build failed for ' + id); return; }
+    a.group.position.set((i - (models.length - 1) / 2) * spacing, 0, 0);
+    scene.add(a.group);
+    actors.push(a);
+  });
+  hud.textContent = `${models.join(', ')} · anim=${animName} · expr=${expr} · loaded`;
+  window.__actors = actors;
+  window.__ready = true;
+}
+
+window.__capture = async (name) => {
+  try {
+    updateCamera(1);              /* snap framing before shooting */
+    renderer.render(scene, camera);
+    const url = canvas.toDataURL('image/jpeg', 0.92);
+    const bin = atob(url.split(',')[1]);
+    const buf = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+    const r = await fetch('/api/dev/shot?name=' + encodeURIComponent(name), {
+      method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: buf
+    });
+    return (await r.json()).file;
+  } catch (e) { return 'ERR ' + e.message; }
+};
+
+/* head position of first actor (for cam=head) */
+function headPos() {
+  if (!actors[0]) return new THREE.Vector3(0, 1.5, 0);
+  let h = null;
+  actors[0].group.traverse(o => { if (o.isBone && (o.name === 'Head' || o.name === 'head')) h = o; });
+  if (!h) return new THREE.Vector3(0, 1.5, 0);
+  return h.getWorldPosition(new THREE.Vector3());
+}
+
+/* camera modes — k = 1 snaps instantly (used by __capture) */
+function updateCamera(k) {
+  if (camMode === 'head') {
+    const hp = headPos();
+    camera.position.lerp(new THREE.Vector3(hp.x + 0.14, hp.y + 0.04, hp.z + 0.44), k);
+    controls.target.lerp(new THREE.Vector3(hp.x, hp.y - 0.02, hp.z), k);
+  } else if (camMode === 'mid') {
+    const hp = headPos();
+    camera.position.lerp(new THREE.Vector3(1.4, hp.y - 0.3, 2.2), k);
+    controls.target.lerp(new THREE.Vector3(0, hp.y - 0.5, 0), k);
+  } else {
+    camera.position.lerp(new THREE.Vector3(2.4, 1.5, 3.4), k);
+    controls.target.lerp(new THREE.Vector3(0, 0.95, 0), k);
+  }
+  controls.update();
+}
+
+const clock = new THREE.Clock();
+function frame(dt) {
+  t += dt;
+  for (const a of actors) {
+    a.applyExpression(a.rig, expr);
+    applyAnimation(animName, a.rig, t);
+    if (!noFlush) a.rig.flush();
+    a.group.updateMatrixWorld(true);
+  }
+  updateCamera(0.12);
+  renderer.render(scene, camera);
+}
+function loop() {
+  requestAnimationFrame(loop);
+  frame(Math.min(0.05, clock.getDelta()));
+}
+/* manual driver — background tabs throttle rAF, so tests advance the
+   animation explicitly: __drive(frames, dt) then __capture(name) */
+window.__drive = (n = 30, dt = 1 / 60) => { for (let i = 0; i < n; i++) frame(dt); return t; };
+
+build().then(() => loop()).catch(hudErr);
+</script>
+</body>
+</html>

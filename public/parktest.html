@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WE Edits · Park Cinematic Test</title>
+<script type="importmap">
+{ "imports": {
+    "three": "/vendor/three/three.module.js",
+    "three/addons/": "/vendor/three/addons/"
+} }
+</script>
+<style>
+  html,body { margin:0; height:100%; overflow:hidden; background:#0c0e12; font-family:system-ui,sans-serif; }
+  #gl { display:block; width:100%; height:100%; }
+  #hud { position:fixed; left:8px; top:8px; font-size:12px; color:#14161d;
+         background:rgba(255,255,255,.88); padding:5px 10px; border-radius:6px; line-height:1.5; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="hud">loading…</div>
+<script type="module">
+import * as THREE from 'three';
+import { createViewer } from '/js/3d/viewer.js';
+import { envPropsReady } from '/js/3d/environments.js';
+import { preloadGLBCharacters, tryBuildGLB, MODEL_LIST } from '/js/3d/characterGLB.js';
+import { applyAnimation } from '/js/3d/animations.js';
+
+const qs = new URLSearchParams(location.search);
+const models = (qs.get('models') || 'man,woman').split(',').map(s => s.trim()).filter(Boolean);
+const animName = qs.get('anim') || 'walk';
+const expr = qs.get('expr') || 'happy';
+const shotId = qs.get('shot') || 'twoshot';
+const envId = qs.get('env') || 'park';
+const tod = qs.get('tod') || 'day';
+const quality = qs.get('q') || 'high';
+const camDir = qs.get('camdir');          /* optional raw camera override "x,y,z" */
+
+const canvas = document.getElementById('gl');
+const hud = document.getElementById('hud');
+
+/* face-tuning overrides (same contract as facetest) */
+function applyFaceOverride(id) {
+  const entry = MODEL_LIST.find(m => m.id === id);
+  if (!entry) return;
+  if (qs.get('fx') != null) entry.face.dx = +qs.get('fx');
+  if (qs.get('fy') != null) entry.face.dy = +qs.get('fy');
+  if (qs.get('fz') != null) entry.face.dz = +qs.get('fz');
+  if (qs.get('fs') != null) entry.face.s = +qs.get('fs');
+  if (qs.get('fry') != null) entry.face.ry = +qs.get('fry');
+}
+models.forEach(applyFaceOverride);
+
+/* ---------- real production viewer (renderer, IBL, lights, quality) ---------- */
+const viewer = createViewer(canvas, { preserveDrawingBuffer: true });
+viewer.setQuality(quality);
+viewer.setEnvironment(envId, tod);
+
+let actors = [];
+let t = 0;
+
+async function build() {
+  hud.textContent = 'loading models…';
+  await Promise.all([viewer.whenReady(), envPropsReady(envId)]);
+  await preloadGLBCharacters();
+
+  const spacing = 1.15;
+  models.forEach((id, i) => {
+    const a = tryBuildGLB({ name: id, model: id, expression: expr, age: id === 'child' ? 'child' : 'adult' });
+    if (!a) { hud.textContent = 'ERROR: build failed for ' + id; return; }
+    a.group.position.set((i - (models.length - 1) / 2) * spacing, 0, 0);
+    viewer.addActor(a.group);
+    actors.push(a);
+  });
+  window.__actors = actors;
+
+  /* frame the cast with the production auto-framing */
+  const infos = models.map((_, i) => ({ x: (i - (models.length - 1) / 2) * spacing, z: 0, yaw: 0, scale: 1 }));
+  viewer.goToFrame(shotId, infos, true);
+  if (camDir) {
+    const d = camDir.split(',').map(Number);
+    const tgt = viewer.controls.target.clone();
+    viewer.camera.position.set(d[0], d[1], d[2]);
+    viewer.controls.target.copy(tgt);
+    viewer.controls.update();
+  }
+  frame(0);                    /* one posed frame immediately */
+  hud.textContent = `${models.join(', ')} · ${envId}/${tod} · ${animName} · q=${quality} · loaded`;
+  window.__ready = true;
+}
+
+/* one animation step + render (drive manually: background tabs throttle rAF) */
+function frame(dt) {
+  t += dt;
+  for (const a of actors) {
+    a.applyExpression(a.rig, expr);
+    applyAnimation(animName, a.rig, t);
+    a.rig.flush();
+    a.group.updateMatrixWorld(true);
+  }
+  viewer.invalidate();
+  viewer.renderNow();
+}
+window.__drive = (n = 30, dt = 1 / 60) => { for (let i = 0; i < n; i++) frame(dt); return t; };
+
+window.__capture = async (name) => {
+  try {
+    viewer.renderNow();
+    const url = canvas.toDataURL('image/jpeg', 0.92);
+    const bin = atob(url.split(',')[1]);
+    const buf = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+    const r = await fetch('/api/dev/shot?name=' + encodeURIComponent(name), {
+      method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: buf
+    });
+    return (await r.json()).file;
+  } catch (e) { return 'ERR ' + e.message; }
+};
+
+build().catch(e => { hud.textContent = 'ERROR: ' + (e && e.message ? e.message : e); });
+</script>
+</body>
+</html>

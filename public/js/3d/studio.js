@@ -13,6 +13,7 @@ import {
   SHOE_COLORS, BODY_TYPES, AGES, EXPRESSIONS
 } from './character.js';
 import { ANIMATION_LIST, applyAnimation, blendAnimation, ONE_SHOT } from './animations.js';
+import { preloadGLBCharacters, MODEL_LIST } from './characterGLB.js';
 import { ENVIRONMENTS, ENV_BG } from './environments.js';
 import { createViewer, CAMERA_PRESETS } from './viewer.js';
 import { storyToStoryboard, buildScenesFromStoryboard, normalizeScene } from './storyboard.js';
@@ -42,7 +43,7 @@ let state = {
   subtitles: true,
   aspect: '16:9',   /* Phase 3/3.5: 16:9 | 9:16 | 1:1 | 4:5 | 4:3 | 3:2 | custom */
   aspectCustom: { w: 1024, h: 1024 },   /* Phase 3.5: custom W×H ratio */
-  quality: 'preview',                   /* Phase 3.5: preview | final render quality */
+  quality: 'standard',                /* Phase 3.6: draft | standard | high | cinematic */
   story: ''
 };
 
@@ -454,6 +455,7 @@ function poseActors(scene, t, timeline) {
     sceneActors.forEach(({ inst, actor }, k) => {
       actor.applyExpression(actor.rig, inst.expression);
       applyAnimation(inst.animation || 'idle', actor.rig, t + k * 0.7);
+      if (actor.rig.flush) actor.rig.flush();   /* GLB retarget */
     });
     return;
   }
@@ -549,6 +551,9 @@ function poseActors(scene, t, timeline) {
       actor.rig.head.rotation.y -= lag;
       actor.rig.spine.rotation.y += lag * 0.35;        /* torso counter-twist */
     }
+
+    /* GLB retarget: convert proxy pose → real skeleton (last) */
+    if (actor.rig.flush) actor.rig.flush();
   });
 }
 
@@ -562,6 +567,7 @@ function tick(dt) {
       previewT += dt;
       charActor.applyExpression(charActor.rig, charActor.params.expression);
       applyAnimation(previewAnim, charActor.rig, previewT);
+      if (charActor.rig.flush) charActor.rig.flush();
       return true;
     }
     return false;
@@ -804,6 +810,7 @@ function renderCharEditor() {
     <div class="field"><label>👟 Shoes</label>${swatches(SHOE_COLORS, 'shoes', p.shoes)}</div>
 
     <div class="row">
+      ${selectField('fModel', '🎬 Actor', [{ id: 'auto', label: '✨ Auto' }, ...MODEL_LIST], p.model || 'auto')}
       ${selectField('fBody', 'Body type', BODY_TYPES, p.body)}
       ${selectField('fAge', 'Age', AGES, p.age)}
     </div>
@@ -850,6 +857,7 @@ function renderCharEditor() {
   });
   $('fBody').addEventListener('change', (e) => { p.body = e.target.value; afterCharChange(); });
   $('fAge').addEventListener('change', (e) => { p.age = e.target.value; afterCharChange(); });
+  $('fModel').addEventListener('change', (e) => { p.model = e.target.value; afterCharChange(); });
   $('animBar').addEventListener('click', (e) => {
     const b = e.target.closest('.chip');
     if (!b) return;
@@ -1538,10 +1546,10 @@ async function exportVideo() {
 
   cancelExport = false;
   exportMode = true;
-  /* Phase 3.5: exports always render at FINAL quality (crisp 2048
-     shadows + full pixel ratio) — preview quality is only for
+  /* Phase 3.6: exports always render at CINEMATIC quality (4096
+     shadows + full pixel ratio) — the editing tier is only for
      editing; state.quality is restored when the export finishes */
-  viewer.setQuality('final');
+  viewer.setQuality('cinematic');
   /* the recorder must capture the scenes view — the characters tab
      has its own preview loop that would freeze the timeline */
   if (tab !== 'scenes') setTab('scenes');
@@ -1859,15 +1867,20 @@ function bindUI() {
     const el = $(id);
     if (el) el.addEventListener('change', applyCustom);
   });
-  /* Phase 3.5: preview / final render quality (8 GB RAM friendly) */
+  /* Phase 3.6: four render quality tiers (8 GB RAM friendly) */
   const qSel = $('qualitySelect');
   if (qSel) qSel.addEventListener('change', (e) => {
-    state.quality = e.target.value === 'final' ? 'final' : 'preview';
+    const TIERS = ['draft', 'standard', 'high', 'cinematic'];
+    state.quality = TIERS.includes(e.target.value) ? e.target.value : 'standard';
     viewer.setQuality(state.quality);
     save();
-    toast(state.quality === 'final'
-      ? '✨ Final quality — crisper shadows (heavier on RAM)'
-      : '⚡ Preview quality — smooth editing', 'ok');
+    const msg = {
+      draft:     '🛝 Draft quality — lightest editing',
+      standard:  '⚡ Standard quality — smooth editing',
+      high:      '✨ High quality — crisp shadows (heavier on RAM)',
+      cinematic: '🎬 Cinematic quality — 4096 shadows (heaviest)'
+    };
+    toast(msg[state.quality], 'ok');
   });
   window.addEventListener('resize', () => { if (!exportMode) applyAspect(); });
   /* Phase 3: clicking a storyboard beat previews that beat's 3D scene */
@@ -1939,14 +1952,30 @@ function init() {
   $('musicVolume').value = Math.round(state.music.volume * 100);
   $('musicOn').checked = state.music.on !== false;
   $('subsOn').checked = state.subtitles !== false;
-  /* Phase 3.5: quality + custom ratio controls */
+  /* Phase 3.6: quality + custom ratio controls (migrate legacy values) */
   const qSel = $('qualitySelect');
-  if (qSel) { qSel.value = state.quality === 'final' ? 'final' : 'preview'; viewer.setQuality(state.quality); }
+  if (qSel) {
+    if (state.quality === 'preview') state.quality = 'standard';
+    else if (state.quality === 'final') state.quality = 'high';
+    if (!['draft', 'standard', 'high', 'cinematic'].includes(state.quality)) state.quality = 'standard';
+    qSel.value = state.quality;
+    viewer.setQuality(state.quality);
+  }
   const cw = $('customW'), chh = $('customH');
   if (cw && state.aspectCustom) cw.value = state.aspectCustom.w;
   if (chh && state.aspectCustom) chh.value = state.aspectCustom.h;
 
   bindUI();
+
+  /* Cinematic 3D: load the high-detail GLB actors in the
+     background; until they arrive, buildCharacter falls back to
+     the primitive builder. When ready, swap the stage over. */
+  preloadGLBCharacters().then(() => {
+    try {
+      if (tab === 'characters' && charActor && !charActor.rig._glb) showSelectedCharacter();
+      else if (tab === 'scenes' && sceneActors.some(a => !a.actor.rig._glb)) buildSceneView(curScene());
+    } catch (e) { console.warn('[GLB] stage refresh failed', e); }
+  });
 
   /* voices list for the narration dropdown */
   fetch('/api/voices').then(r => r.json()).then(v => {

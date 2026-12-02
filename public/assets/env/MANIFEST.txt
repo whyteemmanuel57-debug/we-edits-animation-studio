@@ -1,0 +1,66 @@
+RGBELoader r187 268B
+hdri keys []
+fir_tree_01 SKIP too big 487MB @1k
+jacaranda_tree SKIP too big 215MB @1k
+island_tree_01 SKIP too big 66MB @1k
+modular_street_seating gltf@1k 8MB
+fire_hydrant gltf@1k 6MB
+fire_hydrant diff 557KB
+fire_hydrant nor 479KB
+fire_hydrant rough 477KB
+fire_hydrant ao 402KB
+metal_trash_can gltf@1k 5MB
+metal_trash_can diff 539KB
+metal_trash_can nor 823KB
+metal_trash_can rough 513KB
+grass_medium_01 gltf@1k 3MB
+grass_medium_01 diff 386KB
+grass_medium_01 nor 934KB
+grass_medium_01 rough 529KB
+grass_medium_01 ao 258KB
+dining_chair_02 gltf@1k 1MB
+dining_chair_02 diff 89KB
+dining_chair_02 nor 117KB
+dining_chair_02 rough 134KB
+dining_chair_02 ao 115KB
+woodenTable_01 ERR HTTP 404
+grass_medium_01 gltf@1k 3MB
+grass_medium_01 diff 386KB
+grass_medium_01 nor 934KB
+grass_medium_01 rough 529KB
+grass_medium_01 ao 258KB
+grab robot-rigged 14MB
+grab android-rigged 14MB
+grab cyborg-rigged 14MB
+--- round2 ---
+HDRLoader 12079B
+HDRI candidates: ["abandoned_parking","air_museum_playground","autumn_forest_01","autumn_forest_02","autumn_forest_03","autumn_forest_04","autumn_meadow","autumn_park","ballawley_park","beach_parking","bell_park_dawn","bell_park_pier","borghese_gardens","bryanston_park_sunrise","charolettenbrunn_park","chinese_garden","cloudy_vondelpark","courtyard","courtyard_night","dark_autumn_forest","dry_meadow","dry_orchard_meadow","eilenriede_park","epping_forest_01","epping_forest_02"]
+model candidates: ["crystalline_iceplant","dead_tree_trunk","dead_tree_trunk_02","fern_02","fir_tree_01","island_tree_01","island_tree_02","island_tree_03","jacaranda_tree","modular_street_seating","nettle_plant","periwinkle_plant","pine_roots","pine_sapling_medium","pine_sapling_small","pine_tree_01","planter_box_01","planter_box_02","planter_box_03","planter_pot_clay","potted_plant_01","potted_plant_02","potted_plant_04","quiver_tree_01","quiver_tree_02","shrub_01","shrub_02","shrub_03","shrub_04","shrub_sorrel_01","street_lamp_01","street_lamp_02","street_rat","tree_small_02","tree_stump_01","tree_stump_02","weed_plant_02","wild_rooibos_bush"]
+  crystalline_iceplant bin=0MB @1k
+  dead_tree_trunk bin=2MB @1k
+DL dead_tree_trunk 2MB
+  dead_tree_trunk_02 bin=2MB @1k
+DL dead_tree_trunk_02 2MB
+  fern_02 bin=0MB @1k
+  fir_tree_01 bin=478MB @1k
+  island_tree_01 bin=61MB @1k
+  island_tree_02 bin=41MB @1k
+  island_tree_03 bin=80MB @1k
+  jacaranda_tree bin=208MB @1k
+  modular_street_seating bin=1MB @1k
+DL modular_street_seating 1MB
+  nettle_plant bin=1MB @1k
+DL nettle_plant 1MB
+--- round3 ---
+HDRI autumn_park 2MB
+https://grab3d.com/free-3d-models/ ERR HTTP 403
+https://grab3d.com/3d-models/ ERR HTTP 404
+poly.pizza tree ids=32 ["/m/5EGWBMpuXq","/m/HMnuH5geEG","/m/qbDLeTtb8K","/m/BwwnUrWGmV","/m/qJ2gsTUBHL","/m/xsMtZhBkxL","/m/nIItLV9nxS","/m/unqqkULtRU","/m/JFrLIKqvCH","/m/5BPCPOycxC","/m/1mkmFkAz5v","/m/gKLBoRsyKe","/m/etFGNvsiFv","/m/Cz6yDaUcM9","/m/BTALZymknF"]
+poly.pizza names=[]
+tree_small_02 bin=95MB @1k
+pine_sapling_medium bin=263MB @1k
+shrub_01 bin=5MB @1k
+DL shrub_01
+street_lamp_01 bin=1MB @1k
+DL street_lamp_01
+planter_box_01 bin=0MB @1k

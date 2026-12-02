@@ -11,7 +11,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { ENVIRONMENTS, ENV_BG, ENV_LIGHT, TIME_MOD, buildEnvironment } from './environments.js';
+import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
+import { ENVIRONMENTS, ENV_BG, ENV_LIGHT, TIME_MOD, buildEnvironment, setEnvDirty } from './environments.js';
 
 /* camera presets used by the scene composer & export */
 export const CAMERA_PRESETS = [
@@ -104,8 +105,11 @@ export function frameShot(shot, actors, camera) {
   return { pos, target };
 }
 
-export function createViewer(canvas) {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
+export function createViewer(canvas, opts = {}) {
+  const renderer = new THREE.WebGLRenderer({
+    canvas, antialias: true, alpha: false,
+    preserveDrawingBuffer: !!opts.preserveDrawingBuffer   /* test captures read the buffer */
+  });
   const MAX_DPR = Math.min(window.devicePixelRatio || 1, 1.5); // 8 GB RAM friendly cap
   renderer.setPixelRatio(MAX_DPR);
   renderer.shadowMap.enabled = true;
@@ -122,7 +126,8 @@ export function createViewer(canvas) {
      environment map. Gives every surface soft rounded light plus real
      reflections (metal, floors, eyes) — a few KB, zero downloads. */
   const pmrem = new THREE.PMREMGenerator(renderer);
-  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  const roomEnv = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environment = roomEnv;
   scene.environmentIntensity = 0.55;
   pmrem.dispose();
 
@@ -154,6 +159,28 @@ export function createViewer(canvas) {
   const fill = new THREE.DirectionalLight(0xfff2dd, 0.35);
   fill.position.set(-4, 3, -2);
   scene.add(fill);
+  /* rim / backlight — separates characters from the background
+     (the single biggest "cinematic" cue in a CG frame) */
+  const rim = new THREE.DirectionalLight(0xcfe2ff, 0.45);
+  rim.position.set(-2.5, 4.5, -5.5);
+  scene.add(rim);
+
+  /* ---------- HDRI image-based lighting (autumn park) ----------
+     Loaded once in the background; outdoor environments use it for
+     BOTH the visible sky background and the ambient IBL, which is
+     what makes metal/skin/fabric read photographically. */
+  let hdriTex = null, hdriEnv = null;
+  const hdriReady = new Promise((res) => {
+    new HDRLoader().load('/assets/env/sky_autumn_park.hdr', (tex) => {
+      tex.mapping = THREE.EquirectangularReflectionMapping;
+      hdriTex = tex;
+      const pm = new THREE.PMREMGenerator(renderer);
+      hdriEnv = pm.fromEquirectangular(tex).texture;
+      pm.dispose();
+      res(true);
+    }, undefined, () => res(false));      /* offline / fail → flat sky stays */
+  });
+  const OUTDOOR = new Set(['park', 'street']);
 
   /* ---------- environment + cinematic lighting ---------- */
   let currentEnvId = null;
@@ -166,13 +193,25 @@ export function createViewer(canvas) {
   function applyLighting(id, tod) {
     const L = ENV_LIGHT[id] || ENV_LIGHT.studio;
     const T = TIME_MOD[tod] || TIME_MOD.day;
+    const outdoor = OUTDOOR.has(id) && hdriTex;
 
     /* background colour tinted by the time of day */
     const bg = new THREE.Color(ENV_BG[id] || ENV_BG.studio);
     if (tod === 'night') bg.multiplyScalar(0.38);
     else if (tod === 'dusk') bg.lerp(new THREE.Color('#ff9d6e'), 0.18).multiplyScalar(0.72);
     else if (tod === 'dawn') bg.lerp(new THREE.Color('#ffc9a0'), 0.15).multiplyScalar(0.85);
-    scene.background = bg;
+
+    if (outdoor) {
+      /* photographically lit sky + ambient from the HDRI */
+      scene.background = hdriTex;
+      scene.backgroundIntensity = (T.envMul != null ? T.envMul : 1);
+      scene.environment = hdriEnv;
+      scene.environmentIntensity = 0.65;
+    } else {
+      scene.background = bg;
+      scene.environment = roomEnv;
+      scene.environmentIntensity = 0.55 * (T.envMul != null ? T.envMul : 1);
+    }
 
     sun.position.set(L.sun[0], L.sun[1] * (T.sunY || 1), L.sun[2]);
     sun.color.set(T.sun || L.sunHex);
@@ -181,7 +220,7 @@ export function createViewer(canvas) {
     hemi.groundColor.set(L.hemiGnd);
     hemi.intensity = L.hemiI * T.hemi;
     fill.intensity = L.fillI;
-    scene.environmentIntensity = 0.55 * (T.envMul != null ? T.envMul : 1);
+    rim.intensity = (L.rimI || 0.45) * (tod === 'night' ? 1.8 : 1);
 
     /* atmospheric depth haze for outdoor sets */
     scene.fog = L.fog ? new THREE.Fog(bg.clone(), L.fog[0], L.fog[1]) : null;
@@ -328,20 +367,29 @@ export function createViewer(canvas) {
     dirty = true;
   }
 
-  /* ---------- quality (Phase 3.5: preview vs final, 8 GB RAM) ----------
-     preview: pixel ratio 1 + smaller shadow map → smooth editing
-     final  : full pixel ratio + crisp 2048 shadows → export
-     The FINAL quality is never reduced — preview is simply lighter. */
-  let quality = 'preview';
+  /* ---------- quality tiers (Phase 3.6, 8 GB RAM friendly) ----------
+     draft     : pixel ratio 1 · 512 shadows   — weakest machines
+     standard  : pixel ratio 1 · 1024 shadows  — smooth editing (default)
+     high      : full pixel ratio · 2048 shadows
+     cinematic : pixel ratio up to 2 · 4096 shadows — exports
+     Legacy preview/final values map onto standard/high. */
+  const TIERS = {
+    draft:     { dpr: 1, shadow: 512 },
+    standard:  { dpr: 1, shadow: 1024 },
+    preview:   { dpr: 1, shadow: 1024 },
+    high:      { dpr: MAX_DPR, shadow: 2048 },
+    final:     { dpr: MAX_DPR, shadow: 2048 },
+    cinematic: { dpr: Math.min(window.devicePixelRatio || 1, 2), shadow: 4096 }
+  };
+  let quality = 'high';           /* matches the settings it was created with */
   function setQuality(mode) {
-    mode = mode === 'final' ? 'final' : 'preview';
+    if (!TIERS[mode]) mode = 'standard';
     if (mode === quality) return;
     quality = mode;
-    const dpr = mode === 'final' ? MAX_DPR : 1;
-    renderer.setPixelRatio(exportBuffer ? 1 : dpr);
-    const size = mode === 'final' ? 2048 : 1024;
-    if (sun.shadow.mapSize.x !== size) {
-      sun.shadow.mapSize.set(size, size);
+    const t = TIERS[mode];
+    renderer.setPixelRatio(exportBuffer ? 1 : t.dpr);
+    if (sun.shadow.mapSize.x !== t.shadow) {
+      sun.shadow.mapSize.set(t.shadow, t.shadow);
       if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
     }
     if (!exportBuffer) resize();
@@ -374,7 +422,7 @@ export function createViewer(canvas) {
   function restoreBuffer() {
     if (!exportBuffer) return;
     exportBuffer = false;
-    renderer.setPixelRatio(quality === 'final' ? MAX_DPR : 1);
+    renderer.setPixelRatio(TIERS[quality].dpr);
     resize();
   }
 
@@ -455,6 +503,13 @@ export function createViewer(canvas) {
   });
 
   setEnvironment('studio');
+  /* HDRI may land after the first environment was applied — re-apply so
+     outdoor sets pick up the sky; then signal readiness to test pages */
+  hdriReady.then(() => {
+    if (currentEnvId) { applyLighting(currentEnvId, currentTimeOfDay); dirty = true; }
+  });
+  /* GLB prop upgrades finishing in environments.js → re-render */
+  setEnvDirty(() => { dirty = true; });
   start();
 
   return {
@@ -463,6 +518,8 @@ export function createViewer(canvas) {
     setShotMotion,
     invalidate, resize, start, stop,
     setExportBuffer, restoreBuffer,
+    /* resolves once the HDRI + first paint are ready (test pages await this) */
+    whenReady() { return hdriReady.then(() => true); },
     get envId() { return currentEnvId; },
     get envVersion() { return envVersion; },
     get quality() { return quality; },

@@ -52,6 +52,16 @@ app.get('/api/assets', (req, res) => {
   res.json({ logo: fs.existsSync(path.join(ROOT, 'public', 'logo.png')) });
 });
 
+/* dev helper: the asset inspector posts captured frames here so they can be
+   reviewed as files (Chrome silently blocks repeated programmatic downloads) */
+app.post('/api/dev/shot', express.raw({ type: 'image/jpeg', limit: '25mb' }), (req, res) => {
+  const name = String((req.query && req.query.name) || 'shot').replace(/[^\w.-]/g, '_').slice(0, 80);
+  const dir = path.join(ROOT, 'public', '_shots');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, name + '.jpg'), req.body);
+  res.json({ ok: true, file: name + '.jpg' });
+});
+
 /* ---------------- text → speech (MP3) ---------------- */
 function xmlEscape(s) {
   return String(s)

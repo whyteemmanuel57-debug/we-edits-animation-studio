@@ -163,13 +163,15 @@
         <input type="range" id="musicVolume" min="0" max="100" value="55" title="Music volume">
         <label class="switch" title="Music on / off"><input type="checkbox" id="musicOn" checked><span></span></label>
         <label class="switch" title="Subtitles on / off"><input type="checkbox" id="subsOn" checked><span></span> <em>Subtitles</em></label>
-        <!-- Phase 3.5: preview is light on RAM while editing · final
-             quality (full shadows) is always used for the export -->
-        <label class="quality-pick" title="Render quality — Preview is lighter while editing, Final has crisper shadows (exports always use Final)">
+        <!-- Phase 3.6: four render quality tiers — draft/standard keep
+             editing light on 8 GB RAM; exports always use cinematic -->
+        <label class="quality-pick" title="Render quality — Draft & Standard are lighter while editing, High & Cinematic add crisper shadows (exports always use Cinematic)">
           <em>Quality</em>
           <select id="qualitySelect">
-            <option value="preview">⚡ Preview</option>
-            <option value="final">✨ Final</option>
+            <option value="draft">🛝 Draft</option>
+            <option value="standard" selected>⚡ Standard</option>
+            <option value="high">✨ High</option>
+            <option value="cinematic">🎬 Cinematic</option>
           </select>
         </label>
       </div>

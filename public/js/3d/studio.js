@@ -17,6 +17,9 @@ import { preloadGLBCharacters, MODEL_LIST } from './characterGLB.js';
 import { ENVIRONMENTS, ENV_BG } from './environments.js';
 import { createViewer, CAMERA_PRESETS } from './viewer.js';
 import { storyToStoryboard, buildScenesFromStoryboard, normalizeScene } from './storyboard.js';
+import { scriptToStoryboard, attachStepAudio, applyVoicePlan, renderScriptPreview, stripNamePrefix } from './phase4.js';
+import { parseScript } from './scriptParser.js';
+import { kindAudible, AUDIO_MODES } from './audioModes.js';
 import { makeProp, holdOf } from './props.js';
 
 const $ = (id) => document.getElementById(id);
@@ -44,7 +47,10 @@ let state = {
   aspect: '16:9',   /* Phase 3/3.5: 16:9 | 9:16 | 1:1 | 4:5 | 4:3 | 3:2 | custom */
   aspectCustom: { w: 1024, h: 1024 },   /* Phase 3.5: custom W×H ratio */
   quality: 'standard',                /* Phase 3.6: draft | standard | high | cinematic */
-  story: ''
+  story: '',
+  /* Phase 4: audio mode (narration|dialogue|combined|silent),
+     narrator voice, global speed/volume and the per-name voice plan */
+  audio: { mode: 'combined', narratorVoice: '', rate: 0, volume: 100, cast: {} }
 };
 
 let tab = 'characters';
@@ -83,6 +89,9 @@ function load() {
     if (p && Array.isArray(p.characters) && p.characters.length) {
       state = Object.assign(state, p);
       state.music = Object.assign({ ...DEFAULT_MUSIC }, p.music || {});
+      state.audio = Object.assign(
+        { mode: 'combined', narratorVoice: '', rate: 0, volume: 100, cast: {} },
+        p.audio || {});
       if (!Array.isArray(state.scenes)) state.scenes = [];
       state.scenes.forEach(normalizeScene); /* migrate Phase-2 scenes → sceneSpec v1 */
       if (state.story) $('storyInput').value = state.story;
@@ -130,6 +139,81 @@ function fmt(t) {
   return Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0');
 }
 const hexOf = (list, id, fb) => { const m = list.find(x => x.id === id); return m ? m.hex : fb; };
+
+/* ============================================================
+   Phase 4 · audio modes, voice plan, per-step utterances
+   ============================================================ */
+function ensureAudioState() {
+  if (!state.audio) state.audio = {};
+  const a = state.audio;
+  if (!a.mode) a.mode = 'combined';
+  if (a.rate == null) a.rate = 0;
+  if (a.volume == null) a.volume = 100;
+  if (!a.cast) a.cast = {};
+  if (!a.narratorVoice) a.narratorVoice = '';
+  return a;
+}
+const audioMode = () => ensureAudioState().mode;
+/* does the CURRENT mode voice this token kind? stage directions never pass */
+function kindAudibleNow(kind) { return kindAudible(kind, audioMode()); }
+function stepAudible(st) {
+  return !!(st && st.audio && st.audio.kind && kindAudibleNow(st.audio.kind));
+}
+/* whose voice speaks this step? Resolved BY NAME first, so a line is
+   never read with another character's voice, even when the step's body
+   action belongs to someone else ("Mary speaks while John sits"). */
+function speakerIdxOf(sc, st) {
+  if (!sc || !st) return -1;
+  const chars = sc.chars || [];
+  const name = (st.audio && st.audio.speakerName) || st.speaker;
+  if (name) {
+    const k = chars.findIndex(c => c.name &&
+      String(c.name).toLowerCase() === String(name).toLowerCase());
+    if (k >= 0) return k;
+  }
+  return st.charIndex >= 0 ? st.charIndex : -1;
+}
+/* the ONE utterance for an audible lead step — null when this mode
+   doesn't speak it (stage directions therefore always return null) */
+function utteranceFor(st, sc) {
+  if (!st || !st.audio || !st.audioLead || !stepAudible(st)) return null;
+  const text = String(st.audio.text || '').trim();
+  if (!text) return null;
+  const a = ensureAudioState();
+  const inst = sc.chars ? sc.chars[speakerIdxOf(sc, st)] : null;
+  if (st.audio.kind === 'dialogue' && inst && inst.voiceOn === false) return null;
+  const voice = st.audio.kind === 'narration'
+    ? (a.narratorVoice || VOICE_DEFAULT)
+    : ((inst && inst.voice) || VOICE_DEFAULT);
+  return {
+    text, voice,
+    rate: clamp((st.audio.dRate || 0) + (a.rate || 0), -60, 100),
+    pitch: clamp(st.audio.dPitch || 0, -50, 50),
+    volume: clamp((a.volume == null ? 100 : a.volume) + (st.audio.dVol || 0), 0, 200)
+  };
+}
+/* fill the narrator voice dropdown once /api/voices lands */
+function fillNarratorVoices() {
+  const sel = $('narratorVoice');
+  if (!sel) return;
+  const a = ensureAudioState();
+  sel.innerHTML = VOICES.map(v =>
+    `<option value="${v.id}">${escapeHtml(v.label || v.id)}</option>`).join('');
+  if (!VOICES.some(v => v.id === a.narratorVoice)) {
+    const pref = VOICES.find(v => /sonia/i.test(v.id)) ||
+      VOICES.find(v => /aria|jenny/i.test(v.id)) || VOICES[0];
+    a.narratorVoice = pref ? pref.id : VOICE_DEFAULT;
+    save();
+  }
+  sel.value = a.narratorVoice;
+}
+function refreshScriptPreview() {
+  const el = $('storyInput');
+  const t = el ? (el.value || '').trim() : '';
+  const box = $('scriptPreview');
+  if (!t) { if (box) box.hidden = true; return; }
+  renderScriptPreview(parseScript(t), audioMode());
+}
 
 /* ============================================================
    viewer
@@ -471,10 +555,23 @@ function poseActors(scene, t, timeline) {
   const local = Math.max(0, t - st.start);
   const kBlend = prev ? clamp(local / 0.4, 0, 1) : 1;
 
-  /* the speaker of this moment (fall back to the last one seen) */
+  /* the speaker of this moment (fall back to the last one seen).
+     Phase 4: resolved BY NAME so the gaze follows whoever actually
+     speaks, even when the step's body action belongs to another actor. */
   let spIdx = -1;
   for (let i = 0; i <= idx; i++) {
-    if (steps[i].speaker && steps[i].charIndex >= 0) spIdx = steps[i].charIndex;
+    const s2 = steps[i];
+    if (!s2.speaker) continue;
+    const kk = speakerIdxOf(scene, s2);
+    if (kk >= 0) spIdx = kk;
+  }
+  /* lip-sync target: ONLY the actor whose voice is audible in this step
+     (narration → nobody on screen; stage directions → nobody) */
+  let lipFor = -1;
+  if (st.audio) {
+    if (stepAudible(st) && st.audio.kind === 'dialogue') lipFor = speakerIdxOf(scene, st);
+  } else {
+    lipFor = spIdx;                              /* legacy scenes */
   }
 
   sceneActors.forEach(({ inst, actor }, k) => {
@@ -511,7 +608,7 @@ function poseActors(scene, t, timeline) {
     /* ---- lip sync: the speaker's mouth follows the real voice level ----
        Falls back to the animation's built-in mouth when audio is silent
        (level 0) — e.g. scrubbing without playback. */
-    if (spIdx === k && ToonAudio.lipLevel) {
+    if (lipFor >= 0 && lipFor === k && ToonAudio.lipLevel) {
       const lvl = ToonAudio.lipLevel();
       if (lvl > 0.04) {
         actor.rig.mouthLine.visible = false;
@@ -614,11 +711,39 @@ function enterScene(i) {
 }
 async function playSceneVoices(sc) {
   ToonAudio.stopVoice();
+  const token = ++sceneVoiceToken;              /* a newer scene may take over */
   const steps = sceneSteps(sc);
+  const idxAt = state.scenes.indexOf(sc);
 
-  /* ---- Phase 3.5: one voice per SPOKEN step, timed to the step
-     (so two characters alternate lines instead of one blob) ---- */
+  /* ---- Phase 3.5/4: one voice per SPOKEN step, timed to the step ---- */
   if (steps) {
+    const items = [];
+    steps.forEach((st) => {
+      const u = utteranceFor(st, sc);            /* null for directions/muted modes */
+      if (u) items.push({ start: st.start, u });
+    });
+    if (items.length) {
+      /* fetch all first (cache hits are instant), then schedule from
+         ONE origin so every delay lands on its step's start time */
+      let recs = [];
+      try { recs = await Promise.all(items.map(it => ToonAudio.measureSpeak(it.u))); }
+      catch (e) { recs = items.map(() => 0); }
+      if (token !== sceneVoiceToken) return;     /* scene changed while loading */
+      const anchor = Math.max(0, time - (idxAt >= 0 ? startOf(idxAt) : 0));
+      let prevEnd = 0;
+      items.forEach((it, i) => {
+        const dur = recs[i] || 0;
+        const absStart = Math.max(it.start, prevEnd);
+        const delay = Math.max(0, absStart - anchor);
+        ToonAudio.speak(it.u, delay).catch(() => {});
+        prevEnd = absStart + dur;
+      });
+      return;
+    }
+    /* Phase-4 timeline but this mode speaks nothing (silent / all muted) */
+    if (steps.some(s => s.audio)) return;
+
+    /* legacy Phase-3.5 scenes (no audio metadata): original behaviour */
     const spoken = [];
     steps.forEach((st) => {
       if (!st.speaker || !(st.text || '').trim()) return;
@@ -630,16 +755,16 @@ async function playSceneVoices(sc) {
       });
     });
     if (!spoken.length) return;
-    /* fetch all first (cache hits are instant), then schedule from
-       ONE origin so every delay lands on its step's start time */
     let recs = [];
     try { recs = await Promise.all(spoken.map(s => ToonAudio.getVoice(s.obj))); } catch (e) {}
-    const anchor = Math.max(0, time - startOf(curIdx));   /* seconds already elapsed */
+    if (token !== sceneVoiceToken) return;
+    const anchor = Math.max(0, time - startOf(Math.max(0, idxAt)));
     let prevEnd = 0;
-    spoken.forEach((s, i) => {
-      const dur = recs[i] ? (recs[i].duration || 0) : 0;
-      const absStart = Math.max(s.start, prevEnd);        /* scene-time start */
-      const delay = Math.max(0, absStart - anchor);       /* relative to now  */
+    spoken.forEach((s) => {
+      const rec = recs[spoken.indexOf(s)];
+      const dur = rec ? (rec.duration || 0) : 0;
+      const absStart = Math.max(s.start, prevEnd);
+      const delay = Math.max(0, absStart - anchor);
       ToonAudio.playVoice(s.obj, delay, { stop: false }).catch(() => {});
       prevEnd = absStart + dur;
     });
@@ -652,22 +777,32 @@ async function playSceneVoices(sc) {
     if (!inst.voiceOn || !(inst.narration || '').trim()) continue;
     try {
       const rec = await ToonAudio.getVoice(inst);
+      if (token !== sceneVoiceToken) return;
       if (rec) { ToonAudio.playVoice(inst, cum, { stop: false }); cum += rec.duration; }
     } catch (e) { /* voice unavailable — scene still plays */ }
   }
 }
+/* bump to cancel in-flight voice scheduling from a previous scene */
+let sceneVoiceToken = 0;
 function currentSubtitleText(local) {
   const sc = state.scenes[curIdx];
   if (!sc) return '';
   if (local == null) local = Math.max(0, time - startOf(curIdx));
   const steps = sceneSteps(sc);
   if (steps) {
-    /* the sentence that is on screen right now */
+    /* the sentence that is on screen right now — only when this mode
+       actually voices it (never for stage directions or muted kinds) */
     let txt = '';
     for (const st of steps) {
-      if (local >= st.start && (st.text || '').trim()) txt = st.text;
+      if (local >= st.start && (st.text || '').trim()) {
+        if (st.audio && !stepAudible(st)) continue;
+        txt = st.text;
+      }
     }
     if (txt) return txt.trim();
+    /* a timeline exists → never fall back to the character blob
+       (it would leak a stored line before any speech starts) */
+    return '';
   }
   const inst = (sc.chars || []).find(c => (c.subtitle || '').trim()) ||
                (sc.chars || [])[0];
@@ -694,6 +829,11 @@ function playPlayback() {
   if (time >= totalDuration() - 0.05) { time = 0; curIdx = -1; }
   playing = true;
   if (curIdx < 0) enterScene(sceneAt(time).index);
+  else if (state.scenes[curIdx]) {
+    /* resumed/restarted while already inside the scene → (re)schedule
+       its voices; without this, seeking then playing skipped scene audio */
+    playSceneVoices(state.scenes[curIdx]);
+  }
   ToonAudio.startMusic();
   $('btnPlay').textContent = '⏸';
 }
@@ -927,6 +1067,7 @@ function renderSceneList() {
         <small>${sceneDur(s).toFixed(0)}s · ${env.label} · ${n} character${n === 1 ? '' : 's'}${anims ? ' · ' + anims : ''}</small>
       </div>
       <button class="q-play" title="Preview this scene">▶</button>
+      <button class="q-regen" title="Regenerate THIS scene from the script (leaves other scenes alone)">↻</button>
       <button class="q-del" title="Delete scene">✕</button>
     </div>`;
   }).join('');
@@ -1016,7 +1157,7 @@ function renderSceneEditor() {
       return `<div class="field"><label>🎞 Timeline</label><div class="mini-hint">` +
         s.spec.steps.length + ' step' + (s.spec.steps.length === 1 ? '' : 's') +
         (sp.length ? ' · speakers: ' + escapeHtml(sp.join(', ')) : ' · no dialogue') +
-        ` · ordered actions play in sequence</div></div>`;
+        ` · ordered actions play in sequence</div></div>` + stepsEditorHtml(s);
     })() : ''}
 
     <div class="field"><label>🧍 Characters in this scene</label>
@@ -1080,9 +1221,127 @@ function renderSceneEditor() {
     if (row) { selInst = +row.dataset.k; renderSceneEditor(); }
   });
   if (inst) bindInstanceEditor(s, inst);
+  bindStepsEditor(s);
   $('btnPrevScene').addEventListener('click', () => previewSelectedScene());
   $('btnDupScene').addEventListener('click', () => duplicateScene(s.id));
   $('btnDelScene').addEventListener('click', () => deleteScene(s.id));
+}
+
+/* ============================================================
+   Phase 4 · STEPS EDITOR — every step of the scene is editable:
+   spoken text (💬/🎙) · stage directions (🎬, never spoken) ·
+   action · expression · duration. Renders inside the scene
+   composer right under the timeline summary.
+   ============================================================ */
+function stepsEditorHtml(s) {
+  const steps = sceneSteps(s) || [];
+  const rows = steps.map((st, i) => {
+    const isDir = !!(st.audio && st.audio.kind === 'direction');
+    const lead = !!st.audioLead;
+    const kindChip = !st.audio ? '🎞'
+      : isDir ? '🎬'
+      : (st.audio.kind === 'narration' ? '🎙️' : '💬');
+    const who = (st.audio && st.audio.speakerName) || st.speaker || '';
+    let textCell = '<span></span>';   /* keeps the 6-column grid aligned */
+    if (lead && !isDir) {
+      textCell = `<textarea class="st-text" data-i="${i}" rows="2" ` +
+        `title="Spoken line — what the voice engine says">${escapeHtml(st.text || (st.audio && st.audio.text) || '')}</textarea>`;
+    } else if (lead && isDir) {
+      textCell = `<textarea class="st-dir" data-i="${i}" rows="2" ` +
+        `title="Stage direction — drives the animation, NEVER spoken">${escapeHtml(st.dirText || st.text || '')}</textarea>`;
+    }
+    return `<div class="step-row ${isDir ? 'is-dir' : ''}${lead ? '' : ' cont'}">` +
+      `<span class="st-num" title="${isDir ? 'Stage direction' : 'Spoken'}">${i + 1} ${kindChip}</span>` +
+      textCell +
+      `<select class="st-act" data-i="${i}" title="Animation">${ANIMATION_LIST.map(an =>
+        `<option value="${an.id}" ${an.id === (st.action || 'idle') ? 'selected' : ''}>${an.label}</option>`).join('')}</select>` +
+      `<select class="st-expr" data-i="${i}" title="Expression">${EXPRESSIONS.map(ex =>
+        `<option value="${ex.id}" ${ex.id === (st.expression || 'happy') ? 'selected' : ''}>${ex.label}</option>`).join('')}</select>` +
+      `<input class="st-dur" data-i="${i}" type="number" min="0.5" max="60" step="0.5" ` +
+        `value="${(st.dur || 1).toFixed(1)}" title="Seconds (dialogue timing)">` +
+      (who ? `<span class="st-who">${escapeHtml(who)}</span>` : '') +
+      `</div>`;
+  }).join('');
+  return `<div class="field"><label>📝 Script steps — text · actions · expressions · timing</label>` +
+    `<div class="mini-hint">💬 dialogue & 🎙 narration are spoken · 🎬 rows are stage directions (animation only, never spoken). Edits apply instantly; <strong>↻</strong> in the scene list re-reads the script for that scene only.</div>` +
+    `<div class="step-list" id="stepList">${rows || '<div class="mini-hint">No steps.</div>'}</div></div>`;
+}
+
+function bindStepsEditor(s) {
+  const stepList = $('stepList');
+  if (!stepList) return;
+  const steps = sceneSteps(s) || [];
+  const afterEdit = (retime) => {
+    if (retime) retimeSteps(s);
+    viewer.invalidate();
+    const li = state.scenes.indexOf(s);
+    const loc = playing && li >= 0 ? Math.max(0, time - startOf(li)) : 0;
+    poseActors(s, loc, true);
+    renderSceneList();
+    updateTransport();
+    save();
+  };
+  stepList.addEventListener('change', (e) => {
+    const t = e.target;
+    const i = +t.dataset.i;
+    if (!steps[i]) return;
+    if (t.classList.contains('st-act')) {
+      patchStep(s, i, { action: t.value });
+      afterEdit(false);
+    } else if (t.classList.contains('st-expr')) {
+      patchStep(s, i, { expression: t.value });
+      afterEdit(false);
+    } else if (t.classList.contains('st-dur')) {
+      steps[i].dur = Math.max(0.5, Math.min(60, parseFloat(t.value) || steps[i].dur || 1));
+      afterEdit(true);
+    } else if (t.classList.contains('st-text')) {
+      const st = steps[i];
+      st.text = t.value;
+      if (st.audio) {
+        const names = (s.chars || []).map(c => c.name).filter(Boolean)
+          .concat(st.audio.speakerName || []);
+        st.audio.text = stripNamePrefix(t.value, names);
+      }
+      afterEdit(false);
+    } else if (t.classList.contains('st-dir')) {
+      steps[i].dirText = t.value;
+      if (steps[i].audio) steps[i].audio.dirText = t.value;
+      afterEdit(false);
+    }
+  });
+}
+
+/* keep every actor's sequence copy in sync with a step edit
+   (sequence[i] is what poseActors actually reads) */
+function patchStep(s, i, patch) {
+  const steps = sceneSteps(s);
+  if (!steps || !steps[i]) return;
+  const st = steps[i];
+  Object.assign(st, patch);
+  (s.spec.actors || []).forEach((a2, k) => {
+    const seq = a2.sequence;
+    if (!seq || seq.length !== steps.length) return;
+    const rec = seq[i];
+    if (!rec) return;
+    if (patch.action !== undefined) {
+      const mine = st.charIndex === k || st.charIndex < 0;
+      rec.action = mine ? patch.action : (st.speaker ? 'listen' : 'idle');
+    }
+    if (patch.expression !== undefined) rec.expression = patch.expression;
+  });
+}
+
+/* recompute step start times after a duration edit */
+function retimeSteps(s) {
+  const steps = sceneSteps(s);
+  if (!steps) return;
+  let acc = 0;
+  steps.forEach(st => { st.start = acc; acc += st.dur || 1; });
+  if (s.spec && s.spec.timing) s.spec.timing.duration = acc;
+  const need = Math.min(120, Math.ceil((acc + 0.6) * 2) / 2);
+  if (need > (s.duration || 0)) s.duration = need;
+  const dur = $('fSceneDur'); const val = $('durVal');
+  if (dur && getScene(selSceneId) === s) { dur.value = s.duration; if (val) val.textContent = s.duration + 's'; }
 }
 
 function instanceEditorHtml(s, inst) {
@@ -1294,12 +1553,20 @@ function generate3D() {
   if (!ToonSplit) { toast('Story splitter not loaded', 'err'); return; }
   if (!state.characters.length) { toast('Create a character first 👤', 'err'); return; }
 
-  /* Phase 3: text → storyboard (structured beats) → versioned scene specs */
-  const sb = storyToStoryboard(text, ToonSplit);
+  /* Phase 4: screenplay → parsed tokens → storyboard beats whose
+     steps come from the tokens (stage directions = animation only) */
+  const a = ensureAudioState();
+  const { parsed, sb, voicePlan } = scriptToStoryboard(text, ToonSplit, {
+    mode: a.mode, voices: VOICES, narratorVoice: a.narratorVoice || null,
+    rate: a.rate, volume: a.volume, preferred: a.cast
+  });
   if (!sb || !sb.beats.length) { toast('Could not split that story — try paragraph breaks', 'err'); return; }
 
   pausePlayback();
   const scenes = buildScenesFromStoryboard(sb, { characters: state.characters, mkId: uid });
+  attachStepAudio(scenes, sb, 0);
+  applyVoicePlan(scenes, voicePlan);
+  a.cast = Object.assign({}, a.cast, voicePlan.cast || {});
 
   state.scenes = scenes;
   state.storyboard = sb;        /* keep the beats so they survive a reload */
@@ -1308,13 +1575,19 @@ function generate3D() {
   curIdx = -1;
   time = 0;
   setTab('scenes');
+  renderScriptPreview(parsed, a.mode);
   renderStoryboard(sb);
   renderSceneList();
   renderSceneEditor();
   buildSceneView(scenes[0]);
   updateTransport();
   save();
-  toast('📖 Storyboard ready — ' + scenes.length + ' beats became 3D scenes!', 'ok');
+
+  /* how much of the script will actually be spoken? */
+  const spokenN = parsed.totalSpoken, dirN = parsed.totalDirections;
+  const modeLabel = (AUDIO_MODES.find(m => m.id === a.mode) || {}).label || a.mode;
+  toast('🎬 ' + scenes.length + ' scenes · ' + spokenN + ' spoken line' + (spokenN === 1 ? '' : 's') +
+    ' · ' + dirN + ' stage direction' + (dirN === 1 ? '' : 's') + ' (animation only) · ' + modeLabel, 'ok');
   prefetchVoices(scenes);
 }
 
@@ -1322,17 +1595,41 @@ async function prefetchVoices(scenes) {
   let ok = 0, fail = 0;
   await Promise.all(scenes.map(async (sc) => {
     const steps = sceneSteps(sc);
-    /* Phase 3.5: measure every SPOKEN step (each line of dialogue),
-       legacy scenes: one narration per character as before */
-    const lines = steps
-      ? steps.filter(s => s.speaker && (s.text || '').trim()).map(s => ({
-          narration: s.text,
-          voice: ((sc.chars || [])[s.charIndex >= 0 ? s.charIndex : 0] || {}).voice || VOICE_DEFAULT,
-          voiceOn: true
-        }))
-      : (sc.chars || []).filter(c => c.voiceOn && (c.narration || '').trim());
-    if (!lines.length) return;
     let speech = 0;
+    if (steps) {
+      /* Phase 4: measure every AUDIBLE lead step (per-line voice+rate) */
+      const items = [];
+      steps.forEach((st) => {
+        const u = utteranceFor(st, sc);
+        if (u) items.push(u);
+      });
+      if (items.length) {
+        for (const u of items) {
+          try {
+            const d = await ToonAudio.measureSpeak(u);
+            if (d) { ok++; speech += d; } else fail++;
+          } catch (e) { fail++; }
+        }
+        if (speech > 0) scaleSceneTiming(sc, speech);
+        return;
+      }
+      if (steps.some(s => s.audio)) return;   /* Phase-4 scene: this mode speaks nothing */
+
+      /* legacy Phase-3.5 scenes: spoken speaker steps as before */
+      const legacy = steps.filter(s => s.speaker && (s.text || '').trim());
+      for (const st of legacy) {
+        const inst = (sc.chars || [])[st.charIndex >= 0 ? st.charIndex : 0];
+        try {
+          const d = await ToonAudio.measureVoice({ narration: st.text, voice: (inst && inst.voice) || VOICE_DEFAULT, voiceOn: true });
+          if (d) { ok++; speech += d; } else fail++;
+        } catch (e) { fail++; }
+      }
+      if (speech > 0) scaleSceneTiming(sc, speech);
+      return;
+    }
+    /* legacy scenes: one narration per character as before */
+    const lines = (sc.chars || []).filter(c => c.voiceOn && (c.narration || '').trim());
+    if (!lines.length) return;
     for (const line of lines) {
       try {
         const d = await ToonAudio.measureVoice(line);
@@ -1348,10 +1645,9 @@ async function prefetchVoices(scenes) {
   else if (fail) toast('Voice service unreachable — scenes still work', 'err');
 }
 
-/* Phase 3.5 — rescale the step timeline so the measured speech fits:
-   spoken steps stretch, everything after them shifts, and the scene
-   duration grows to match. Only spec.steps holds timing (sequence
-   entries are position-free), so one pass updates the whole scene. */
+/* Phase 3.5 → 4 — rescale the step timeline so the measured speech fits:
+   AUDIBLE steps stretch (stage directions and muted modes never do),
+   everything after them shifts, and the scene duration grows to match. */
 function scaleSceneTiming(sc, speechTotal) {
   const steps = sceneSteps(sc);
   if (!steps || !steps.length) {
@@ -1361,13 +1657,14 @@ function scaleSceneTiming(sc, speechTotal) {
     }
     return;
   }
+  const audible = (s) => (s.audio ? stepAudible(s) : !!(s.speaker && (s.text || '').trim()));
   let spokenDur = 0;
-  steps.forEach(s => { if (s.speaker && (s.text || '').trim()) spokenDur += s.dur; });
+  steps.forEach(s => { if (audible(s)) spokenDur += s.dur; });
   if (!spokenDur) return;
   const k = Math.max(1, speechTotal / (spokenDur * 0.95));   /* 5 % head-room */
   let acc = 0;
   steps.forEach((s) => {
-    if (s.speaker && (s.text || '').trim()) s.dur *= k;
+    if (audible(s)) s.dur *= k;
     s.start = acc;
     acc += s.dur;
   });
@@ -1378,6 +1675,42 @@ function scaleSceneTiming(sc, speechTotal) {
     const dur = $('fSceneDur'); const val = $('durVal');
     if (dur && getScene(selSceneId) === sc) { dur.value = sc.duration; if (val) val.textContent = sc.duration + 's'; }
   }
+}
+
+/* ============================================================
+   Phase 4 · REGENERATE ONE SCENE from the current script.
+   Rebuilds the full storyboard (cheap, pure data) but swaps in
+   ONLY scene i — every other scene keeps the user's edits.
+   ============================================================ */
+function regenerateScene(i) {
+  const text = ($('storyInput').value || '').trim();
+  if (!text) { toast('The script box is empty — type a story first ✏️', 'err'); return; }
+  if (!state.scenes[i]) return;
+  const a = ensureAudioState();
+  const { parsed, sb, voicePlan } = scriptToStoryboard(text, ToonSplit, {
+    mode: a.mode, voices: VOICES, narratorVoice: a.narratorVoice || null,
+    rate: a.rate, volume: a.volume, preferred: a.cast
+  });
+  if (!sb || !sb.beats[i]) {
+    toast('The script has no scene ' + (i + 1) + ' anymore — use “Create 3D Scenes”', 'err');
+    return;
+  }
+  const all = buildScenesFromStoryboard(sb, { characters: state.characters, mkId: uid });
+  attachStepAudio(all, sb, 0);
+  applyVoicePlan(all, voicePlan);
+  const fresh = all[i];
+  fresh.id = state.scenes[i].id;                 /* keep the id → selection survives */
+  state.scenes[i] = fresh;
+  state.storyboard = sb;
+  a.cast = Object.assign({}, a.cast, voicePlan.cast || {});
+
+  renderScriptPreview(parsed, a.mode);
+  renderStoryboard(sb);
+  renderSceneList();
+  if (selSceneId === fresh.id) { renderSceneEditor(); buildSceneView(fresh); }
+  save();
+  prefetchVoices([fresh]);
+  toast('↻ Scene ' + (i + 1) + ' regenerated from the script — other scenes untouched', 'ok');
 }
 
 /* ============================================================
@@ -1567,13 +1900,27 @@ async function exportVideo() {
     $('btnCancelExport').textContent = 'Close';
   };
 
-  /* 1 — preload every voice */
+  /* 1 — preload every voice (Phase 4: per-step utterances first) */
   $('exportStatus').textContent = 'Preparing voice-over…';
   $('exportBar').style.width = '3%';
   let voiceFails = 0;
-  await Promise.all(state.scenes.flatMap(s => (s.chars || [])
-    .filter(c => c.voiceOn && (c.narration || '').trim())
-    .map(c => ToonAudio.getVoice(c).catch(() => { voiceFails++; }))));
+  const exportUtts = [];
+  state.scenes.forEach((s) => {
+    const steps = sceneSteps(s);
+    if (!steps) return;
+    steps.forEach((st) => {
+      const u = utteranceFor(st, s);
+      if (u) exportUtts.push(u);
+    });
+  });
+  if (exportUtts.length) {
+    await ToonAudio.prepareUtterances(exportUtts)
+      .catch(() => { voiceFails += exportUtts.length; });
+  } else {
+    await Promise.all(state.scenes.flatMap(s => (s.chars || [])
+      .filter(c => c.voiceOn && (c.narration || '').trim())
+      .map(c => ToonAudio.getVoice(c).catch(() => { voiceFails++; }))));
+  }
   if (cancelExport) { viewer.setQuality(state.quality); exportMode = false; modal.classList.add('hidden'); return; }
   if (voiceFails) {
     $('exportStatus').textContent = voiceFails + ' voice(s) unavailable — continuing…';
@@ -1807,6 +2154,7 @@ function bindUI() {
       playPlayback();
       return;
     }
+    if (e.target.closest('.q-regen')) { regenerateScene(i); return; }
     if (e.target.closest('.q-del')) { deleteScene(card.dataset.id); return; }
     selectScene(i);
   });
@@ -1836,6 +2184,56 @@ function bindUI() {
 
   /* story */
   $('btnGenerate').addEventListener('click', generate3D);
+
+  /* ---- Phase 4: audio mode · narrator voice · speed · volume ---- */
+  const a = ensureAudioState();
+  const modeSel = $('audioModeSelect');
+  if (modeSel) {
+    modeSel.value = a.mode;
+    modeSel.addEventListener('change', (e) => {
+      a.mode = e.target.value;
+      save();
+      refreshScriptPreview();
+      const m = AUDIO_MODES.find(x => x.id === a.mode);
+      if (m) toast(m.emoji + ' ' + m.label + ' — ' + m.desc, 'ok');
+      /* the audible set changed → re-measure so scene timing fits */
+      if (state.scenes.length) prefetchVoices(state.scenes);
+    });
+  }
+  const narrSel = $('narratorVoice');
+  if (narrSel) {
+    narrSel.addEventListener('change', (e) => {
+      a.narratorVoice = e.target.value; save();
+      if (state.scenes.length) prefetchVoices(state.scenes);
+    });
+  }
+  const rateEl = $('voiceRate');
+  if (rateEl) {
+    rateEl.value = a.rate;
+    $('voiceRateLbl').textContent = (100 + (+a.rate || 0)) + '%';
+    rateEl.addEventListener('input', (e) => {
+      a.rate = +e.target.value;
+      $('voiceRateLbl').textContent = (100 + a.rate) + '%';
+      save();
+    });
+  }
+  const volEl = $('voiceVolume');
+  if (volEl) {
+    volEl.value = a.volume;
+    $('voiceVolumeLbl').textContent = a.volume + '%';
+    volEl.addEventListener('input', (e) => {
+      a.volume = +e.target.value;
+      $('voiceVolumeLbl').textContent = a.volume + '%';
+      save();
+    });
+  }
+  /* live spoken-vs-animation preview while typing */
+  let previewTimer = null;
+  const storyEl = $('storyInput');
+  if (storyEl) storyEl.addEventListener('input', () => {
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(refreshScriptPreview, 450);
+  });
 
   /* transport */
   $('btnPlay').addEventListener('click', () => (playing ? pausePlayback() : playPlayback()));
@@ -1977,11 +2375,13 @@ function init() {
     } catch (e) { console.warn('[GLB] stage refresh failed', e); }
   });
 
-  /* voices list for the narration dropdown */
+  /* voices list for the narration dropdown + Phase 4 narrator voice */
   fetch('/api/voices').then(r => r.json()).then(v => {
     if (Array.isArray(v) && v.length) {
       VOICES = v;
+      fillNarratorVoices();
       if (tab === 'scenes') renderSceneEditor();
+      refreshScriptPreview();
     }
   }).catch(() => {});
 
@@ -1990,6 +2390,7 @@ function init() {
   renderSceneList();
   updateTransport();
   setTab('characters');
+  refreshScriptPreview();          /* Phase 4: restore spoken/animation preview */
   $('stageEmpty').classList.add('hidden');
 
   /* keep music settings in sync with the audio module */
@@ -2012,7 +2413,9 @@ function init() {
     frameSceneCamera: (sc, instant) => frameSceneCamera(sc || curScene(), instant),
     poseAt: (t, tl) => { const sc = curScene(); if (sc) poseActors(sc, t, tl !== false); },
     aspectInfo, setAspect, setCustomAspect,
-    currentSubtitleText
+    currentSubtitleText,
+    /* Phase 4 test hook — current lip-sync drive (0…1) from the voice bus */
+    lip: () => (ToonAudio.lipLevel ? ToonAudio.lipLevel() : 0)
   };
 }
 

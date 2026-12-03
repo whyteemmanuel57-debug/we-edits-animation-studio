@@ -357,3 +357,91 @@ environments, PBR + HDRI lighting, quality tiers — without breaking any of the
 - Known limits (unchanged, PART 10): Render free 512 MB / sleeps ~15 min,
   real-time MP4 export, local TTS cache, ~5 MB localStorage, no auth.
 
+# 🎬 PHASE 4 — SCRIPT-TO-CINEMATIC-ANIMATION (2026-12-03)
+
+## ✅ Features implemented (all 13 prior PARTs preserved — no rebuild)
+
+**Script parsing** (`public/js/3d/scriptParser.js`)
+- Splits scripts into scenes (`Scene N:` / slug lines), identifies characters,
+  locations and sequence; classifies every line as **dialogue**, **narration**
+  or **stage direction**.
+- Stage directions supported in three forms: `[...]`, `(...)` inline beats, and
+  labelled `ACTION:` / `CAMERA:` / `EMOTION:` style lines. Known-cast action
+  lines (`John smiles warmly.`) are parsed as non-spoken directions with an
+  intent; pure prose stays narration. Pre-pass collects `KNOWN_NAMES` so
+  speaker attribution is correct even for mixed-case labels (`John: hi`).
+- Derives actions + emotions per beat, generates camera shots (`cameraFromDirection`
+  maps close-up / push-in / pan / two-shot intents onto the beat camera instead
+  of speaking them).
+
+**Storyboard bridge** (`public/js/3d/phase4.js`)
+- `scriptToStoryboard` builds one beat per parsed scene → `buildScenesFromStoryboard`
+  reuses the existing timing/blocking/camera pipeline (no parallel engine).
+- `attachStepAudio` carries `{kind, text, speakerName, prosody}` on every step;
+  `kindAudible()` gates playback so **directions are never sent to TTS**.
+- `stripNamePrefix` keeps `NAME:` labels out of subtitles.
+
+**Audio modes** (`public/js/3d/audioModes.js`) — user-selectable before generation:
+`narration` (A) · `dialogue` (B, no narrator) · `combined` (C) · `silent` (D).
+- `assignVoices`: alternating F/M pools, narrator voice reserved, uniqueness
+  guaranteed, user-preferred voice wins.
+
+**Editor** (studio.js + studio3d.html/css)
+- Edit script, spoken text, stage-direction text, actions, expressions,
+  per-step duration (dialogue timing) — `#stepList` applies edits instantly.
+- Add/remove/rearrange/duplicate scenes, per-scene preview, and a **↻ button on
+  the scene card that regenerates ONLY that scene from the script** (edits to
+  other scenes are preserved).
+- Voice/narrator/rate/volume controls, debounced script preview showing
+  `N spoken · M animation instructions` with 🔊/🎬 chips.
+
+**Playback**: per-utterance TTS with prosody, name-resolved lip-sync driven by
+the real audio analyser (`ToonAudio.lipLevel`), listeners gaze at the speaker,
+ordered playback with `prevEnd` clamping, subtitles show only audible lines.
+
+## 🧪 Tests 1–6 (2026-12-03) — actual rendered frames + actual audio, all PASS
+
+Audio was audited by a page-level `fetch` spy on `POST /api/tts` (request
+bodies = ground truth), lip-sync by sampling the Web-Audio analyser against
+`ctx.currentTime`, and visuals by capturing real WebGL frames via
+`POST /api/dev/shot` (see `public/_shots/p4_*`).
+
+1. **Story with directions + dialogue (combined)** — PASS. 5 TTS requests, all
+   dialogue, correct voices (John=Guy, Mary=Jenny); 0 direction leaks. Subtitle
+   timeline clean: empty during `walk`/`smile` directions, each line appears
+   exactly on its step. Frames: mid-stride walk with no subtitle; dialogue
+   frames with no `NAME:` prefix. Lip-sync proven on the audio clock: speech
+   starts at the exact step boundary (delay 5.01/6.96/9.35/11.30/15.64 = step
+   starts), mouth opens 0.3 s later, settles to 0 between lines.
+2. **2-character conversation, dialogue mode, no narrator** — PASS. 7 TTS
+   requests, 0 narration, 0 direction leaks; Maria=Aria, Alex=Jenny stable.
+   `sitdown` verified at bone level (hips 0.66→0.48, knee bend 0.06→1.05 during
+   the sit step), `standup`/`walk`/`look` steps present and timed.
+3. **3 characters, distinct voices** — PASS. 10 TTS requests = 10 dialogue
+   lines, 0 leaks; Leo=Guy, Sara=Jenny, Omar=Ryan (3 distinct, stable mapping).
+   Wide frame confirms all three staged in-frame.
+4. **Narrated story with bracket + labelled directions** — PASS. 5 TTS
+   requests, all narration, one consistent narrator (en-GB-Sonia). `ACTION:`,
+   `CAMERA:` and `[...]` classified as direction steps, never spoken; subtitles
+   show only the 5 narration lines.
+5. **Combined** — PASS. 2 narrator + 3 character lines with correct voices,
+   2 direction steps with no TTS request and a subtitle gap during each.
+6. **Silent** — PASS. 0 TTS requests, 0 subtitles, lip level 0 for the whole
+   playback; step metadata retained so switching modes regenerates speech.
+
+**Regressions also PASS**: MP4 export produced a valid 710 KB `ftypisom` file;
+scene-card ↻ regenerates only that scene (script text restored, other state
+kept); steps-editor text/action edits apply; full reload restores scenes,
+steps, voices and the selected audio mode; 0 console errors throughout.
+
+## ⚠️ Known issues / honest limits (Phase 4)
+- Test-harness note (not an app bug): in a background/hidden tab browsers
+  suspend rAF, so timeline playback lags wall-clock audio; foreground at 60 fps
+  and MP4 export (dtCap 2 s) keep them aligned.
+- Lip-sync follows real audio RMS — silence between words closes the mouth, so
+  it is as accurate as the free Edge TTS + analyser allow (no viseme library).
+- Emotion tags currently map to expressions/gestures via a fixed intent table
+  (`INTENT_ACTION`); nuanced per-line performance still comes from the editor.
+- Free-tech stack unchanged (no paid APIs): Microsoft Edge TTS free endpoint
+  (cached after first synthesis), Render free tier, localStorage only.
+

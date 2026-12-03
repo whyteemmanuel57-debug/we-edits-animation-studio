@@ -514,8 +514,8 @@ export function blockCast(n) {
   return out;
 }
 
-/* camera for the beat's content (Phase 3.5) */
-function guessCameraFor(groups, n, i) {
+/* camera for the beat's content (Phase 3.5) — exported for Phase 4 */
+export function guessCameraFor(groups, n, i) {
   const hasTalk = groups.some(g => g.speaker);
   const hasEnter = groups.some(g => g.subs.some(s => s.enter));
   const emoIdx = groups.findIndex(g => g.expression === 'surprised' || g.expression === 'sad');
@@ -529,8 +529,9 @@ function guessCameraFor(groups, n, i) {
 
 /* Phase 5 · camera MOVEMENT matched to the shot's content.
    Every move is implemented on top of the safe framed shot
-   (see viewer.setShotMotion), so nobody gets cropped. */
-function guessMovementFor(groups, shot, i) {
+   (see viewer.setShotMotion), so nobody gets cropped.
+   Exported for Phase 4. */
+export function guessMovementFor(groups, shot, i) {
   const hasEnter = groups.some(g => g.subs.some(s => s.enter));
   const hasWalk = groups.some(g => g.subs.some(s => s.action === 'walk' || s.action === 'run'));
   const hasTalk = groups.some(g => g.speaker);

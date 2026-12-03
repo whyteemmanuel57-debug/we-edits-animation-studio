@@ -112,11 +112,48 @@
     <!-- Story tab -->
     <div id="tabStory" class="tab-page hidden">
       <div class="panel-head">
-        <h2><span class="step">1</span> Your Story</h2>
+        <h2><span class="step">1</span> Your Script</h2>
       </div>
       <textarea id="storyInput" placeholder="Scene 1: At home&#10;Mia woke up and waved hello to her robot friend R0-B0.&#10;&#10;Scene 2: In the park&#10;Mia met Ben on the bench. Ben said: &quot;Look at this balloon!&quot; Mia gasped in surprise, then they walked home together."></textarea>
-      <button id="btnGenerate" class="btn primary big">✨ Create 3D Scenes from Story</button>
+      <!-- Phase 4: how the audio of this script should be built -->
+      <div class="audio-modes" id="audioModes" title="Choose who speaks in the final animation">
+        <label class="mode-row">
+          <em>Audio mode</em>
+          <select id="audioModeSelect">
+            <option value="narration">🎙️ Narrated storytelling</option>
+            <option value="dialogue">💬 Character conversations</option>
+            <option value="combined" selected>🎭 Combined (narration + dialogue)</option>
+            <option value="silent">🔇 Silent animation (no speech)</option>
+          </select>
+        </label>
+        <label class="mode-row">
+          <em>Narrator voice</em>
+          <select id="narratorVoice"><option value="">loading…</option></select>
+        </label>
+        <label class="mode-row">
+          <em>Speed</em>
+          <input type="range" id="voiceRate" min="-50" max="50" value="0">
+          <b id="voiceRateLbl">100%</b>
+        </label>
+        <label class="mode-row">
+          <em>Volume</em>
+          <input type="range" id="voiceVolume" min="20" max="150" value="100">
+          <b id="voiceVolumeLbl">100%</b>
+        </label>
+      </div>
+
+      <button id="btnGenerate" class="btn primary big">✨ Create 3D Scenes from Script</button>
       <div class="hint">Write a story (use “Scene 1:” markers or paragraphs). WE Edits picks the environment, the cast, ordered actions, speakers and the best camera for every scene — you can change everything afterwards in the <strong>Scenes</strong> tab. Name your characters and they will keep the same look in every scene.</div>
+      <!-- Phase 4: spoken vs animation-instruction preview -->
+      <div id="scriptPreview" class="script-preview" hidden>
+        <div class="sp-legend">
+          <span class="sp-chip spoken">🔊 spoken</span>
+          <span class="sp-chip direct">🎬 animation only</span>
+          <span class="sp-count" id="spCount"></span>
+        </div>
+        <div id="spList" class="sp-list"></div>
+      </div>
+
       <!-- Phase 3: structured storyboard produced from the story -->
       <div id="storyboardPanel" class="storyboard hidden"></div>
     </div>

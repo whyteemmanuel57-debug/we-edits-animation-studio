@@ -190,5 +190,5 @@ window.ToonSplit = (function () {
     }));
   }
 
-  return { splitStory, splitSentences, makeScene, estimateDuration, titleFrom, ANIMS, DEFAULT_BGS };
+  return { splitStory, splitSentences, makeScene, estimateDuration, titleFrom, pickBackground, pickCharacter, ANIMS, DEFAULT_BGS };
 })();

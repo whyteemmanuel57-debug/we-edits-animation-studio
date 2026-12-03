@@ -294,6 +294,78 @@ window.ToonAudio = (function () {
     }
   }
 
+  /* ---------------- Phase 4: per-utterance speech ----------------
+     speak() takes ONE prepared utterance —
+       { text, voice, rate, pitch, volume, gain }
+     — synthesises it with the server voice engine and plays it.
+     Stage directions never reach this function: the utterance
+     plan (audioModes.js) is built only from spoken tokens. */
+  const uttCache = new Map();
+  const uttKey = (u) => [u.voice || 'default', u.rate || 0, u.pitch || 0,
+    u.volume == null ? 100 : u.volume, (u.text || '').trim()].join('|');
+
+  function synthUtt(u) {
+    const key = uttKey(u);
+    if (uttCache.has(key)) return uttCache.get(key);
+    const p = fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: (u.text || '').trim(),
+        voice: u.voice || 'en-US-AriaNeural',
+        rate: u.rate || 0,
+        pitch: u.pitch || 0,
+        volume: u.volume == null ? 100 : u.volume
+      })
+    }).then((r) => {
+      if (!r.ok) throw new Error('voice service: HTTP ' + r.status);
+      return r.arrayBuffer();
+    }).then((ab) => ensureCtx().decodeAudioData(ab))
+      .then((buffer) => ({ buffer, duration: buffer.duration }));
+    uttCache.set(key, p);
+    p.catch(() => uttCache.delete(key));
+    return p;
+  }
+
+  /* play one utterance; returns its duration in seconds (0 = failed) */
+  async function speak(u, delay = 0.05) {
+    if (!u || !(u.text || '').trim()) return 0;
+    ensureCtx();
+    try {
+      const rec = await synthUtt(u);
+      const src = ctx.createBufferSource();
+      src.buffer = rec.buffer;
+      const g = ctx.createGain();
+      g.gain.value = u.gain == null ? 1 : u.gain;
+      src.connect(g); g.connect(voiceGain);
+      const when = ctx.currentTime + Math.max(0, delay);
+      src.start(when);
+      currentVoice = src;
+      activeVoices.push(src);
+      src.onended = () => {
+        const i = activeVoices.indexOf(src);
+        if (i >= 0) activeVoices.splice(i, 1);
+        if (currentVoice === src) currentVoice = null;
+      };
+      return rec.duration;
+    } catch (err) {
+      usedFallback = true;
+      return 0;
+    }
+  }
+
+  /* duration only — used to size a scene before it is played */
+  async function measureSpeak(u) {
+    if (!u || !(u.text || '').trim()) return 0;
+    try { return (await synthUtt(u)).duration; } catch (e) { return 0; }
+  }
+
+  /* preload a list of utterances (parallel) → Promise<totalSeconds> */
+  async function prepareUtterances(list) {
+    const rs = await Promise.all((list || []).map((u) => synthUtt(u).catch(() => null)));
+    return rs.reduce((n, r) => n + (r ? r.duration : 0), 0);
+  }
+
   async function previewVoice(scene) {
     resume();
     return playVoice(scene, 0.05);
@@ -334,6 +406,7 @@ window.ToonAudio = (function () {
     attachStream, detachStream,
     startMusic, stopMusic, setTrack, setVolume, setOn,
     getVoice, playVoice, stopVoice, previewVoice, measureVoice, clearVoice,
+    speak, measureSpeak, prepareUtterances,
     lipLevel,
     get fallbackUsed() { return usedFallback; },
     get context() { return ensureCtx(); }

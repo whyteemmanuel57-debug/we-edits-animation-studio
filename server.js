@@ -19,7 +19,15 @@ const TMP_DIR = path.join(ROOT, 'cache', 'tmp');
 fs.mkdirSync(TTS_DIR, { recursive: true });
 fs.mkdirSync(TMP_DIR, { recursive: true });
 
-app.use(express.static(path.join(ROOT, 'public')));
+/* always revalidate code assets (ETag → cheap 304s) so an edited
+   .js/.css/.html is never served stale from the browser cache */
+app.use(express.static(path.join(ROOT, 'public'), {
+  setHeaders(res, filePath) {
+    if (/\.(js|mjs|cjs|css|html)$/.test(filePath)) {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  }
+}));
 app.use(express.json({ limit: '2mb' }));
 app.use(express.raw({ type: ['video/webm', 'application/octet-stream'], limit: '500mb' }));
 
@@ -69,8 +77,9 @@ function xmlEscape(s) {
     .replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 }
 
-async function synthesize(text, voice) {
-  const key = crypto.createHash('sha1').update(voice + '|' + text).digest('hex');
+async function synthesize(text, voice, pro = {}) {
+  const proKey = `${pro.rate || 0}|${pro.pitch || 0}|${pro.volume == null ? 100 : pro.volume}`;
+  const key = crypto.createHash('sha1').update(voice + '|' + proKey + '|' + text).digest('hex');
   const file = path.join(TTS_DIR, key + '.mp3');
   if (fs.existsSync(file) && fs.statSync(file).size > 0) return file;
 
@@ -78,11 +87,22 @@ async function synthesize(text, voice) {
   const tts = new MsEdgeTTS({ connectionTimeoutMs: 15000, synthesisTimeoutMs: 60000 });
   await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_96KBITRATE_MONO_MP3);
 
+  /* delivery shaping: speed / pitch / volume (percent, clamped) */
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, Number(v) || 0));
+  const rate = clamp(pro.rate, -60, 100);
+  const pitch = clamp(pro.pitch, -50, 50);
+  const volume = clamp(pro.volume == null ? 100 : pro.volume, 0, 200);
+  const opts = {
+    rate: rate === 0 ? 1.0 : (rate > 0 ? '+' + rate + '%' : rate + '%'),
+    pitch: pitch === 0 ? '+0Hz' : (pitch > 0 ? '+' + pitch + '%' : pitch + '%'),
+    volume
+  };
+
   const tmp = file + '.part';
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('TTS timed out')), 70000);
     try {
-      const { audioStream } = tts.toStream(xmlEscape(text));
+      const { audioStream } = tts.toStream(xmlEscape(text), opts);
       const out = fs.createWriteStream(tmp);
       audioStream.on('error', (e) => { clearTimeout(timer); reject(e); });
       out.on('error', (e) => { clearTimeout(timer); reject(e); });
@@ -95,12 +115,18 @@ async function synthesize(text, voice) {
 }
 
 async function ttsHandler(req, res) {
-  const text = (req.method === 'POST' ? req.body && req.body.text : req.query.text) || '';
-  const voice = (req.method === 'POST' ? req.body && req.body.voice : req.query.voice) || 'en-US-AriaNeural';
+  const src = req.method === 'POST' ? (req.body || {}) : (req.query || {});
+  const text = src.text || '';
+  const voice = src.voice || 'en-US-AriaNeural';
+  const pro = {
+    rate: src.rate != null ? Number(src.rate) : 0,
+    pitch: src.pitch != null ? Number(src.pitch) : 0,
+    volume: src.volume != null ? Number(src.volume) : 100
+  };
   if (!text.trim()) return res.status(400).json({ error: 'No text given' });
   if (text.length > 1500) return res.status(400).json({ error: 'Text too long (max 1500 characters)' });
   try {
-    const file = await synthesize(text.slice(0, 1500), voice);
+    const file = await synthesize(text.slice(0, 1500), voice, pro);
     res.setHeader('Content-Type', 'audio/mpeg');
     res.setHeader('Cache-Control', 'public, max-age=31536000');
     fs.createReadStream(file).pipe(res);

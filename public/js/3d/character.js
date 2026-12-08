@@ -13,7 +13,7 @@
    ============================================================ */
 import * as THREE from 'three';
 import { makeMat } from './materials.js';
-import { tryBuildGLB } from './characterGLB.js?v=14';
+import { tryBuildGLB } from './characterGLB.js?v=23';
 
 /* ---------------- option palettes ---------------- */
 export const SKIN_TONES = [

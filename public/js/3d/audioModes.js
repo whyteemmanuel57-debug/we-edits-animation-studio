@@ -24,7 +24,7 @@
    casting.js (age-shaped base prosody), the narrator owns its own
    separate pool, and emotion reaches TTS through EMOTION_PROSODY.
    ============================================================ */
-import { VOICE_POOLS, NARRATOR_VOICES, voiceBaseFor, poolEntryFor } from './casting.js?v=14';
+import { VOICE_POOLS, NARRATOR_VOICES, voiceBaseFor, poolEntryFor } from './casting.js?v=23';
 
 export const AUDIO_MODES = [
   { id: 'dialogue', label: 'A · Character conversations', emoji: '💬',
@@ -94,6 +94,26 @@ export const EMOTION_PROSODY = {
 const MALE_RE = /guy|ryan|eric|christopher|davis|william|prabhat|jacob|brandon|roger|brian/i;
 const FEMALE_RE = /aria|jenny|sonia|neerja|natasha|libby|ana|michelle|sara|libby/i;
 
+/* Does this voice belong with this category?
+   A stored voice that CONTRADICTS the character's current category —
+   a male voice kept after a script re-described the role as a woman,
+   or a slot's old voice inherited through a rename — must never win
+   over the category pool. Voices inside the pool always fit; a gender
+   the regexes can't read never blocks. */
+export function voiceFitsCategory(voiceId, catId) {
+  const pool = VOICE_POOLS[catId];
+  if (!pool || !voiceId) return true;
+  if (pool.some(p => p.id === voiceId)) return true;
+  const g = (id) => (MALE_RE.test(id) && !FEMALE_RE.test(id) ? 'm'
+    : FEMALE_RE.test(id) ? 'f' : null);
+  let pm = 0;
+  let pf = 0;
+  pool.forEach((p) => { const x = g(p.id); if (x === 'm') pm++; else if (x === 'f') pf++; });
+  const poolG = pm > pf ? 'm' : pf > pm ? 'f' : null;
+  const vg = g(voiceId);
+  return !poolG || !vg || vg === poolG;
+}
+
 export function assignVoices(speakers, options = {}) {
   const catalogue = (options.voices || [])
     .map(v => (typeof v === 'string' ? v : v && v.id)).filter(Boolean);
@@ -133,8 +153,10 @@ export function assignVoices(speakers, options = {}) {
     } else {
       ordered = genderOrdered;
     }
-    /* 1) an explicitly chosen voice wins (unless the narrator holds it) */
-    let v = preferred[name] && !taken.has(preferred[name]) ? preferred[name] : null;
+    /* 1) an explicitly chosen voice wins (unless the narrator holds it,
+          or it contradicts the category — a stale slot/role voice) */
+    let v = preferred[name] && !taken.has(preferred[name]) &&
+      voiceFitsCategory(preferred[name], cat) ? preferred[name] : null;
     if (!v && ordered.length) {
       /* 2) soft gender hint by name shape, then guarantee uniqueness */
       const femaleName = /(a|ia|na|la|ra|sa|ta|ya|ie|ey|ey|y)$/i.test(name) &&

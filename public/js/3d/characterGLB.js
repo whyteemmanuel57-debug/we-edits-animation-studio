@@ -37,7 +37,7 @@ import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js';
 import { makeMat } from './materials.js';
 import { defaultParams, primHeight } from './character.js';
 /* casting.js is dependency-free (no THREE) — no import cycle */
-import { outfitModelFor, pickModelFor } from './casting.js?v=14';
+import { outfitModelFor, pickModelFor } from './casting.js?v=23';
 
 /* ---------------- model catalogue (CC0 · grab3d.com) ----------------
    Phase 4 completion: 16 rigged models covering all 7 character

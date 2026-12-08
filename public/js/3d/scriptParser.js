@@ -225,6 +225,19 @@ export function parseScript(text) {
       KNOWN_NAMES.add(titleCase(m[1]));
       return;
     }
+    /* "David said: …" / '"Hi," said David.' — attribution without a
+       bare NAME: label. Without this the cast never gets learned and
+       "David smiles." falls through to spoken narration. */
+    m = s.match(/^\s*([A-ZÀ-Þ][a-zà-ÿ'’]{1,20}(?:\s+[A-ZÀ-Þ][a-zà-ÿ'’'’]{1,20}){0,2})\s+(?:said|says|say|asked|asks|ask|replied|replies|reply|shouted|shouts|shout|whispered|whispers|whisper|muttered|mutters|added|continued|yelled|cried|exclaimed|nodded|smiled|answered|answers|went)\b/);
+    if (m && !NOT_A_LABEL.test(m[1]) && !DIRECTIVE_LABELS.test(s)) {
+      KNOWN_NAMES.add(titleCase(m[1].trim()));
+      return;
+    }
+    m = s.match(/\b(?:said|says|asked|asks|replied|replies|shouted|shouts|whispered|whispers|muttered|added|continued|yelled|cried|exclaimed|nodded|smiled|answered)\s+([A-ZÀ-Þ][a-zà-ÿ'’]{1,20})\b/);
+    if (m && !NOT_A_LABEL.test(m[1])) { KNOWN_NAMES.add(titleCase(m[1])); return; }
+    /* "Robert, a 35-year-old man …" — intro form also marks the cast */
+    m = s.match(/^\s*([A-ZÀ-Þ][a-zà-ÿ'’]{1,20}(?:\s+[A-ZÀ-Þ][a-zà-ÿ'’'’]{1,20}){0,2})\s*,\s*(?:a|an|the)?\s*\d{1,2}\s*[- ]\s*year[- ]old/);
+    if (m) { KNOWN_NAMES.add(titleCase(m[1].trim())); return; }
     /* "JOHN SMILES" in caps also marks a cast member */
     const cap = s.match(CAPS_SUBJECT);
     if (cap && cap[1] === cap[1].toUpperCase() && cap[1].length <= 24 &&

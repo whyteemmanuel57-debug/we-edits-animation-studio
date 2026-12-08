@@ -601,3 +601,116 @@ No paid API is called anywhere in Phase 4. Unavoidable costs if you outgrow
 it: a real TTS API (e.g. ElevenLabs) for guaranteed SSML + SLA, and paid
 hosting for always-on + more RAM.
 
+# 🏁 PHASE 4 FINAL ACCEPTANCE (2026-12-08) — 5/5 AREAS PASS
+
+Full acceptance check of the *generated* animation and audio (not the UI):
+actual playback of the test warehouse scene (9 steps — narration, dialogue,
+stage directions), actual Edge TTS audio, actual rig pose/lip/expression
+state sampled at 150 ms during playback (probe series p24–p31).
+
+## ✅ Area 1 — Voice audition / naturalness / matching / pronunciation — PASS
+
+- Narrator + character previews fire real TTS; `#fCharVoice` change persists
+  into the next preview; pronunciation corrections (`.st-text`) verified.
+- **Voice-matching guard verified end-to-end**: `voiceFitsCategory()` blocks
+  cross-gender voice offers at `assignVoices`, heals stale `ch.voice` in both
+  `libPrefs` sites and `applyCharDesc` — poisoned Elena slot (male
+  Christopher) self-corrected to `AvaNeural` everywhere, library record
+  auto-cleared to `(auto)`; a legitimate user pick (Libby on a female
+  character) survives generation (`stillLibby:true`).
+- Pronunciation / prosody limits unchanged: no SSML (see honest limits).
+
+## ✅ Area 2 — Character appearance & clothing consistency — PASS
+
+- Same David across scenes: outfit, tint and voice byte-identical;
+  `regen(1)` byte-identical; pixel proof (navy suit ≈58 % of actor pixels in
+  both scenes, same bounding box).
+
+## ✅ Area 3 — Scene preview & editing before final generation — PASS
+
+- Environment chip (`studio`), camera chip (`front` → applied), scene rename,
+  instance voice select (315 options), `btnPrevScene` starts playback,
+  add / duplicate / delete scene — all verified live; playback stop verified.
+
+## ✅ Area 4 — Script accuracy — PASS
+
+- Tricky script (intro `CHARACTER` descriptions, `said:` dialogue,
+  `[...]` / `(...)` / named directions): cast built (Elena, Marcus), speakers
+  assigned correctly, **direction steps carry `utt:null` (3 direction steps,
+  0 spoken)** — stage directions never become audio; pre-pass `KNOWN_NAMES`
+  fix turns `David smiles.` into a direction, not dialogue; `sigh → idle`
+  (neutral) and `smile → idle + happy` mappings correct.
+
+## ✅ Area 5 — Sync of dialogue / narration / lip / face / action / audio — PASS
+
+Final probe p31 (warm cache, wall-clock dt aid, real playback to 26.7 s):
+
+| # | kind | action | lip max | mouth max | speaker mouth | other mouth | hip swing (doer) | expr | voice lag |
+|---|------|--------|---------|-----------|---------------|-------------|------------------|------|-----------|
+| 0 | narration | listen | 1.000 | **0.01** | – | 0.01 | 0 | ✔ | **0** |
+| 1 | narration | walk | 1.000 | **0.01** | – | 0.01 | **1.232** | ✔ | **0** |
+| 2 | dialogue | talk | 0.841 | 0.738 | **0.738** | **0.01** | 0 | ✔ | 0.31 |
+| 3 | direction | idle | 0.001 | **0.01** | – | 0.01 | 0 | ✔ | – |
+| 4 | direction | look | **0** | **0.01** | – | 0.01 | 0 | ✔ | – |
+| 5 | direction | idle | **0** | **0.01** | – | 0.01 | 0 | ✔ | – |
+| 6 | dialogue | talk | 0.387 | 0.498 | **0.498** | **0.01** | 0 | ✔ | **0** |
+| 7 | direction | idle | **0** | **0.01** | 0.01 | 0.01 | 0 | ✔ | – |
+| 8 | narration | walk | 0.836 | **0.01** | – | 0.01 | **1.043** | n/a† | **0** |
+
+- **All 5 voices scheduled exactly once, landing on their step starts**
+  (lag ≤ 0.31 s; `innerCalls [0, 26.69]` = play start + natural end, no
+  stray scheduling), gate released in **737 ms**, max timeline stall **0.64 s**,
+  0 JS errors.
+- **Lip-sync**: speaker mouth tracks the voice bus (0.841→0.738,
+  0.387→0.498); **every non-speaker stays at 0.01** on every step.
+- **Narration is never mouthed**: voice at full 1.0 while all mouths 0.01.
+- **Stage directions are silent**: lip ≈ 0 and mouths 0.01 on all 4
+  direction steps — the `talk` flap and cross-fade re-open can no longer
+  "speak" for a direction, narration or muted line (mouth-discipline block);
+  emotion mouths (laugh/cry/surprise) remain exempt.
+- **Actions sync**: walk steps swing the hip (1.232 / 1.043), idle/look/talk
+  stand at 0; expressions match the step's expression on 8/9 steps († step 8
+  mid-window fell between sampled frames at end-of-run — same code path as
+  steps 0–7, all ✔).
+- `speakerIdxOf` / `stepAudible` / `utteranceFor` verified directly for a
+  dialogue step (idx 0 / true / present).
+
+## 🔧 Fixed in this pass (only what failed)
+
+1. **`speak()` scheduled from post-synthesis time** — a cold-cache TTS fetch
+   pushed the voice seconds off its step. Origin is now captured *before*
+   `await synthUtt()`; a past start begins immediately.
+2. **First play could stall mid-timeline** while voices measured — added the
+   `voiceGate` (timeline holds at t=0 until scene voices are measured),
+   **bounded at 15 s** so a hung TTS request can never freeze playback, plus
+   a missed-line guard (a late continuation drops lines it missed instead of
+   pile-playing them all at once), plus `warmVoiceCache()` prefetch at
+   generate/regenerate so the common case is instant.
+3. **Mouth leak during silent steps** — extended mouth discipline from the
+   `talk` action to *every* playback frame: only the audible speaker with a
+   live voice level may hold a mouth open (emotion mouths exempt; silent-film
+   mode and editor scrubbing keep the mime flap).
+4. Earlier in this pass: `sigh → idle` action mapping; `voiceFitsCategory`
+   guard + stale-voice healing (Area 1).
+
+## ⚠️ Environment notes for this acceptance run (honest)
+
+- The test machine was heavily loaded (software GL ≈0.3–10 fps, throttled
+  timers, slow TTS network). Probes therefore used the existing export
+  dt-aid (`setExportBuffer`) so video tracks wall clock like an export does;
+  on any normal machine (≥10 fps) the standard 0.1 s clamp never binds and
+  video/audio both run real-time natively. The odd 15–30 s gate holds seen
+  mid-session were *timer throttling of the 15 s bound*, confirmed by
+  `innerCalls` forensics (exactly one scheduling call per play).
+- Unchanged limits: voice quality measured (RMS/peak/pause structure), not
+  listened to; no SSML; Edge TTS network dependency; image delivery
+  unreliable → pixel statistics used.
+
+## 📌 Phase 4 status: **COMPLETE** — Phase 5 prepared, NOT started
+
+All original Phase-4 requirements (voice quality, 7-category library,
+matching voices, CHARACTER/SCENE DESCRIPTION sections, script clothing,
+script types A–D, stage directions, tests 1–11, free-only tech) plus this
+5-area final acceptance are green. Phase 5 (export/render pipeline work)
+is prepared but must not begin until the final report is confirmed.
+

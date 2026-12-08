@@ -331,6 +331,9 @@ window.ToonAudio = (function () {
   async function speak(u, delay = 0.05) {
     if (!u || !(u.text || '').trim()) return 0;
     ensureCtx();
+    /* anchor to the CALL moment: synthesis may take seconds on a cold
+       cache, and the voice must still land on its step's start time */
+    const origin = ctx.currentTime;
     try {
       const rec = await synthUtt(u);
       const src = ctx.createBufferSource();
@@ -338,7 +341,8 @@ window.ToonAudio = (function () {
       const g = ctx.createGain();
       g.gain.value = u.gain == null ? 1 : u.gain;
       src.connect(g); g.connect(voiceGain);
-      const when = ctx.currentTime + Math.max(0, delay);
+      /* a past time starts immediately (synthesis overran the slot) */
+      const when = origin + Math.max(0, delay);
       src.start(when);
       currentVoice = src;
       activeVoices.push(src);

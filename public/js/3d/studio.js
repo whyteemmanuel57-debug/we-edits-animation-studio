@@ -11,22 +11,22 @@ import {
   buildCharacter, defaultParams, PRESETS,
   SKIN_TONES, HAIR_COLORS, HAIR_STYLES, EYE_COLORS, TOP_COLORS, BOTTOM_COLORS,
   SHOE_COLORS, BODY_TYPES, AGES, EXPRESSIONS
-} from './character.js?v=14';
+} from './character.js?v=23';
 import { ANIMATION_LIST, applyAnimation, blendAnimation, ONE_SHOT } from './animations.js';
-import { preloadGLBCharacters, ensureModels, MODEL_LIST, resolveModel } from './characterGLB.js?v=14';
+import { preloadGLBCharacters, ensureModels, MODEL_LIST, resolveModel } from './characterGLB.js?v=23';
 import { ENVIRONMENTS, ENV_BG } from './environments.js';
 import { createViewer, CAMERA_PRESETS } from './viewer.js';
-import { storyToStoryboard, buildScenesFromStoryboard, normalizeScene } from './storyboard.js?v=14';
-import { scriptToStoryboard, attachStepAudio, applyVoicePlan, renderScriptPreview, stripNamePrefix } from './phase4.js?v=14';
-import { parseScript } from './scriptParser.js?v=14';
-import { kindAudible, AUDIO_MODES, EMOTION_PROSODY } from './audioModes.js?v=14';
+import { storyToStoryboard, buildScenesFromStoryboard, normalizeScene } from './storyboard.js?v=23';
+import { scriptToStoryboard, attachStepAudio, applyVoicePlan, renderScriptPreview, stripNamePrefix } from './phase4.js?v=23';
+import { parseScript } from './scriptParser.js?v=23';
+import { kindAudible, AUDIO_MODES, EMOTION_PROSODY, voiceFitsCategory } from './audioModes.js?v=23';
 import {
   CHAR_CATEGORIES, categoryById, categoryModels, pickModelFor,
   VOICE_POOLS, NARRATOR_VOICES, poolEntryFor, voiceBaseFor,
   parseClothing, outfitModelFor, parseCharacterDescriptions, parseSceneDescriptions,
   ageParamFor, categoryFromAge, categoryFromText, ageFromText,
   genderFromWords, skinFromText, hairFromText, bodyFromText, personalityFromText
-} from './casting.js?v=14';
+} from './casting.js?v=23';
 import { makeProp, holdOf } from './props.js';
 
 const $ = (id) => document.getElementById(id);
@@ -70,6 +70,9 @@ let VOICES = [{ id: VOICE_DEFAULT, label: 'Aria · US female' }];
 
 /* playback */
 let playing = false;
+/* >0 while scene voices are being measured — freezes the timeline so
+   the first lines never start late on a cold voice cache */
+let voiceGate = 0;
 let time = 0;
 let curIdx = -1;
 let exportMode = false;
@@ -631,6 +634,29 @@ function poseActors(scene, t, timeline) {
         actor.rig.mouthLine.visible = false;
         actor.rig.mouthOpen.scale.y = 0.12 + lvl * 0.8;
         actor.rig.mouthOpen.scale.x = 0.62;
+      } else {
+        /* voice paused or ended → close at once, so the mouth is never
+           left frozen open on the silent step that follows */
+        actor.rig.mouthLine.visible = true;
+        actor.rig.mouthOpen.scale.y = 0.01;
+      }
+    }
+
+    /* ---- mouth discipline: a mouth only opens for a voice ----
+       The 'talk' animation carries a built-in fake lip-flap, and a
+       cross-fade re-opens the mouth from the PREVIOUS action — during
+       playback neither may "speak" for stage directions, narration,
+       muted lines or a gap between words. Emotion mouths (laugh / cry
+       / gasp) stay visible — they are not speech. Silent mode keeps
+       the flap (a silent film mimes) and scrubbing keeps it (editor
+       affordance). */
+    if (playing && st.audio && audioMode() !== 'silent') {
+      const mine = lipFor === k && stepAudible(st);
+      const voiced = ToonAudio.lipLevel && ToonAudio.lipLevel() > 0.04;
+      const emote = b === 'laugh' || b === 'cry' || b === 'surprise';
+      if (!(mine && voiced) && !emote) {
+        actor.rig.mouthLine.visible = true;
+        actor.rig.mouthOpen.scale.y = 0.01;
       }
     }
 
@@ -688,7 +714,7 @@ function tick(dt) {
   }
   /* playback */
   if (playing) {
-    time += dt;
+    if (!voiceGate) time += dt;      /* voices still loading → hold the frame */
     const T = totalDuration();
     if (time >= T) {
       time = T;
@@ -727,6 +753,19 @@ function enterScene(i) {
   }
 }
 async function playSceneVoices(sc) {
+  voiceGate++;                       /* hold the timeline while voices load */
+  try {
+    /* bound the wait: a hung TTS request must never freeze playback.
+       On timeout the gate releases, the timeline runs, and the late
+       continuation still schedules safely (token / playing guards).
+       15s covers a cold-cache measure of a full scene on a slow line. */
+    await Promise.race([
+      sceneVoicesInner(sc).catch(() => {}),
+      new Promise((r) => setTimeout(r, 15000))
+    ]);
+  } finally { voiceGate--; }
+}
+async function sceneVoicesInner(sc) {
   ToonAudio.stopVoice();
   const token = ++sceneVoiceToken;              /* a newer scene may take over */
   const steps = sceneSteps(sc);
@@ -746,14 +785,17 @@ async function playSceneVoices(sc) {
       try { recs = await Promise.all(items.map(it => ToonAudio.measureSpeak(it.u))); }
       catch (e) { recs = items.map(() => 0); }
       if (token !== sceneVoiceToken) return;     /* scene changed while loading */
+      if (!playing) return;                      /* paused mid-load — resume reschedules */
       const anchor = Math.max(0, time - (idxAt >= 0 ? startOf(idxAt) : 0));
       let prevEnd = 0;
       items.forEach((it, i) => {
         const dur = recs[i] || 0;
         const absStart = Math.max(it.start, prevEnd);
+        prevEnd = absStart + dur;
+        /* lines missed while loading are dropped, never piled up */
+        if (absStart < anchor - 0.5) return;
         const delay = Math.max(0, absStart - anchor);
         ToonAudio.speak(it.u, delay).catch(() => {});
-        prevEnd = absStart + dur;
       });
       return;
     }
@@ -775,15 +817,18 @@ async function playSceneVoices(sc) {
     let recs = [];
     try { recs = await Promise.all(spoken.map(s => ToonAudio.getVoice(s.obj))); } catch (e) {}
     if (token !== sceneVoiceToken) return;
+    if (!playing) return;
     const anchor = Math.max(0, time - startOf(Math.max(0, idxAt)));
     let prevEnd = 0;
     spoken.forEach((s) => {
       const rec = recs[spoken.indexOf(s)];
       const dur = rec ? (rec.duration || 0) : 0;
       const absStart = Math.max(s.start, prevEnd);
+      prevEnd = absStart + dur;
+      /* lines missed while loading are dropped, never piled up */
+      if (absStart < anchor - 0.5) return;
       const delay = Math.max(0, absStart - anchor);
       ToonAudio.playVoice(s.obj, delay, { stop: false }).catch(() => {});
-      prevEnd = absStart + dur;
     });
     return;
   }
@@ -1784,6 +1829,19 @@ function renderStoryboard(sb) {
     }).join('');
 }
 
+/* fetch every audible line of the given scenes in the background so the
+   first Play never stalls mid-timeline waiting for the network */
+function warmVoiceCache(sceneList) {
+  try {
+    const utts = [];
+    (sceneList || []).forEach((s) => (sceneSteps(s) || []).forEach((st) => {
+      const u = utteranceFor(st, s);
+      if (u) utts.push(u);
+    }));
+    if (utts.length) ToonAudio.prepareUtterances(utts).catch(() => {});
+  } catch (e) { /* warm-up is best-effort */ }
+}
+
 async function generate3D() {
   const text = $('storyInput').value.trim();
   if (!text) { toast('Type or paste your story first ✏️', 'err'); $('storyInput').focus(); return; }
@@ -1799,8 +1857,12 @@ async function generate3D() {
   const libPrefs = {};
   state.characters.forEach((ch) => {
     if (!ch || !ch.name) return;
-    cats[ch.name] = deriveCategory(ch.params);
-    if (ch.voice) libPrefs[ch.name] = ch.voice;
+    const cat = deriveCategory(ch.params);
+    cats[ch.name] = cat;
+    /* a voice kept from another name/role (slot rename, script
+       re-description) must not be re-offered to this character */
+    if (ch.voice && voiceFitsCategory(ch.voice, cat)) libPrefs[ch.name] = ch.voice;
+    else if (ch.voice) ch.voice = '';
   });
   const { parsed, sb, voicePlan, charDescs } = scriptToStoryboard(text, ToonSplit, {
     mode: a.mode, voices: VOICES, narratorVoice: a.narratorVoice || null,
@@ -1822,6 +1884,7 @@ async function generate3D() {
      from the script ("navy-blue suit" → businessman + navy tint).
      Applied once per library character so every scene matches. */
   const styled = applyScriptDescriptions(scenes, charDescs);
+  warmVoiceCache(scenes);
 
   state.scenes = scenes;
   state.storyboard = sb;        /* keep the beats so they survive a reload */
@@ -1911,6 +1974,10 @@ function applyCharDesc(ch, fresh) {
              !categoryModels(p.category).includes(p.model)) {
     p.model = 'auto';                 /* actor belongs to another category */
   }
+  /* the description may have changed WHO this character is (gender/age)
+     — a voice picked for the OLD look must not survive it. Preview and
+     the next generation re-pick from the new category pool. */
+  if (ch.voice && !voiceFitsCategory(ch.voice, deriveCategory(p))) ch.voice = '';
   return true;
 }
 
@@ -2044,8 +2111,12 @@ async function regenerateScene(i) {
   const libPrefs = {};
   state.characters.forEach((ch) => {
     if (!ch || !ch.name) return;
-    cats[ch.name] = deriveCategory(ch.params);
-    if (ch.voice) libPrefs[ch.name] = ch.voice;
+    const cat = deriveCategory(ch.params);
+    cats[ch.name] = cat;
+    /* a voice kept from another name/role (slot rename, script
+       re-description) must not be re-offered to this character */
+    if (ch.voice && voiceFitsCategory(ch.voice, cat)) libPrefs[ch.name] = ch.voice;
+    else if (ch.voice) ch.voice = '';
   });
   const { parsed, sb, voicePlan, charDescs } = scriptToStoryboard(text, ToonSplit, {
     mode: a.mode, voices: VOICES, narratorVoice: a.narratorVoice || null,
@@ -2061,6 +2132,7 @@ async function regenerateScene(i) {
   attachStepAudio(all, sb, 0);
   applyVoicePlan(all, voicePlan);
   applyScriptDescriptions(all, charDescs);
+  warmVoiceCache([all[i]]);
   const fresh = all[i];
   fresh.id = state.scenes[i].id;                 /* keep the id → selection survives */
   state.scenes[i] = fresh;
@@ -2813,6 +2885,7 @@ function init() {
     utteranceFor, stepAudible, speakerIdxOf, kindAudibleNow,
     generate: () => generate3D(),
     regen: (i) => regenerateScene(i),
+    selectScene: (i) => selectScene(i),
     casting: {
       CHAR_CATEGORIES, VOICE_POOLS, NARRATOR_VOICES, poolEntryFor,
       parseClothing, parseCharacterDescriptions, parseSceneDescriptions,

@@ -23,17 +23,17 @@
        quoted attribution), not from guesswork;
      • every character keeps one voice for the whole story.
    ============================================================ */
-import { parseScript } from './scriptParser.js?v=14';
+import { parseScript } from './scriptParser.js?v=23';
 import {
   buildStepGroups, guessExpression, guessMood, guessTimeOfDay, guessProps,
   guessAction, mapEnv, extractNames, guessCameraFor, guessMovementFor,
   SCHEMA_STORYBOARD
-} from './storyboard.js?v=14';
-import { modeFilter, kindAudible, assignVoices, estimateDuration } from './audioModes.js?v=14';
+} from './storyboard.js?v=23';
+import { modeFilter, kindAudible, assignVoices, estimateDuration } from './audioModes.js?v=23';
 /* Phase 4 completion: script-described characters & scenes */
 import {
   parseCharacterDescriptions, parseSceneDescriptions
-} from './casting.js?v=14';
+} from './casting.js?v=23';
 import { ENVIRONMENTS } from './environments.js';
 
 /* ------------------------------------------------------------
@@ -45,7 +45,7 @@ const INTENT_ACTION = {
   turn: 'turn', look: 'look', nod: 'nod', shakeHead: 'shrug', wave: 'wave',
   gesture: 'gesture', pickup: 'pickup', putDown: 'gesture', give: 'handover',
   holdHands: 'handover', hug: 'gesture',
-  sigh: 'talk', laugh: 'laugh', cry: 'cry', gasp: 'surprise',
+  sigh: 'idle', laugh: 'laugh', cry: 'cry', gasp: 'surprise',
   smile: 'idle', emote: 'idle', camera: 'idle'
 };
 

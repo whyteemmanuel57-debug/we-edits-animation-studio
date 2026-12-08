@@ -36,8 +36,13 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js';
 import { makeMat } from './materials.js';
 import { defaultParams, primHeight } from './character.js';
+/* casting.js is dependency-free (no THREE) — no import cycle */
+import { outfitModelFor, pickModelFor } from './casting.js?v=14';
 
-/* ---------------- model catalogue (CC0 · grab3d.com) ---------------- */
+/* ---------------- model catalogue (CC0 · grab3d.com) ----------------
+   Phase 4 completion: 16 rigged models covering all 7 character
+   categories with outfit-specific variants (all share the same
+   24-bone mixamorig-style skeleton as BONE_MAP).               */
 export const MODEL_LIST = [
   { id: 'man',        label: '🧑 Man',      file: 'man.glb',
     faceTone: '#d8a57f', brow: '#33261c', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.72, ry: 0 } },
@@ -48,7 +53,30 @@ export const MODEL_LIST = [
   { id: 'elderlyMan', label: '🧓 Senior',   file: 'elderly-man.glb',
     faceTone: '#d2a07c', brow: '#6b6259', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.72, ry: 0 } },
   { id: 'robot',      label: '🤖 Robot',    file: 'robot.glb',
-    faceTone: '#9fb4c7', brow: '#4a5a6a', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.72, ry: 0 } }
+    faceTone: '#9fb4c7', brow: '#4a5a6a', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.72, ry: 0 } },
+  /* ---- Phase 4 completion models (lazy-loaded, see ensureModels) ---- */
+  { id: 'manInTshirt',   label: '👕 T-Shirt Man',   file: 'man-in-t-shirt-rigged.glb',
+    faceTone: '#d8a57f', brow: '#33261c', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.72, ry: 0 } },
+  { id: 'womanInSweater', label: '🧶 Sweater Woman', file: 'woman-in-sweater-rigged.glb',
+    faceTone: '#e9bb98', brow: '#4a3226', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.70, ry: 0 } },
+  { id: 'businessman',    label: '💼 Businessman',   file: 'businessman-rigged.glb',
+    faceTone: '#dbab84', brow: '#33261c', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.72, ry: 0 } },
+  { id: 'businessWoman',  label: '💼 Businesswoman', file: 'business-woman-rigged.glb',
+    faceTone: '#eab893', brow: '#4a3226', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.70, ry: 0 } },
+  { id: 'hoodieTeen',     label: '🧥 Hoodie Teen',   file: 'hoodie-teen-rigged.glb',
+    faceTone: '#ecc09b', brow: '#4a3226', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.76, ry: 0 } },
+  { id: 'teenCharacter',  label: '🎒 Teen Boy',      file: 'teen-character-rigged.glb',
+    faceTone: '#ecc09b', brow: '#33261c', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.76, ry: 0 } },
+  { id: 'teenGirl',       label: '🎀 Teen Girl',     file: 'teen-girl-rigged.glb',
+    faceTone: '#f0c49f', brow: '#4a3226', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.76, ry: 0 } },
+  { id: 'babyCharacter',  label: '👶 Baby',          file: 'baby-character-rigged.glb',
+    faceTone: '#f6cfae', brow: '#7a6552', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.82, ry: 0 } },
+  { id: 'elderlyWoman',   label: '👵 Senior Woman',  file: 'elderly-woman-rigged.glb',
+    faceTone: '#e2b494', brow: '#6b6259', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.72, ry: 0 } },
+  { id: 'fisherman',      label: '🎣 Fisherman',     file: 'fisherman-rigged.glb',
+    faceTone: '#d2a07c', brow: '#6b6259', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.72, ry: 0 } },
+  { id: 'judge',          label: '⚖️ Judge',         file: 'judge-rigged.glb',
+    faceTone: '#dfae8a', brow: '#6b6259', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.72, ry: 0 } }
 ];
 
 /* proxy joint → GLB bone (Grab3D mixamorig-style skeleton) */
@@ -81,44 +109,209 @@ function hashStr(str) {
   return h >>> 0;
 }
 
-/* which GLB does this character use? */
+/* which GLB does this character use?
+   Priority: explicit model → robot skin → SCRIPT outfit (the model
+   that actually wears that garment) → category pool (deterministic
+   per name so cast members never collide) → age/gender fallbacks. */
 export function resolveModel(p) {
   if (p.model && p.model !== 'auto' && MODEL_LIST.some(m => m.id === p.model)) return p.model;
   if (p.skin === 'robot') return 'robot';
+  if (p.outfit) {
+    const om = outfitModelFor(p.outfit, p.category);
+    if (om && MODEL_LIST.some(m => m.id === om)) return om;
+  }
+  if (p.category) {
+    const cm = pickModelFor(p.category, p.name);
+    if (cm && MODEL_LIST.some(m => m.id === cm)) return cm;
+  }
   if (p.age === 'child') return 'child';
   if (p.age === 'senior') return 'elderlyMan';
   return (hashStr(p.name || 'x') & 1) ? 'woman' : 'man';
 }
 
 /* ---------------- preload (async, once) ----------------
-   Returns a promise; buildGLB falls back to the primitive
-   character until this resolves, so nothing ever blocks.   */
+   Phase 4 completion: only the ORIGINAL 5 models preload eagerly
+   (~65 MB). The 11 outfit/age models (~13 MB each) load on demand
+   through ensureModels() so first paint stays 8 GB-RAM friendly. */
+const EAGER_IDS = new Set(['man', 'woman', 'child', 'elderlyMan', 'robot']);
+const loading = Object.create(null);       // id → Promise<proto|null>
+
+function loadOne(m) {
+  if (protos[m.id]) return Promise.resolve(protos[m.id]);
+  if (loading[m.id]) return loading[m.id];
+  loading[m.id] = loader.loadAsync('assets/models/' + m.file)
+    .then((g) => {
+      g.scene.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(g.scene);
+      protos[m.id] = {
+        scene: g.scene,
+        grabH: Math.max(0.4, box.max.y - box.min.y),
+        /* Grab3D rigs are origin-at-hips: feet sit at box.min.y
+           (≈ −0.9 m). The wrapper lifts the model so feet land
+           on y = 0 without touching flush math (model space). */
+        grabMinY: box.min.y,
+        cfg: m
+      };
+      return protos[m.id];
+    })
+    .catch((e) => {
+      console.warn('[GLB] load failed for', m.file, e && e.message);
+      delete loading[m.id];          /* allow a retry later */
+      return null;
+    });
+  return loading[m.id];
+}
+
 export function preloadGLBCharacters() {
   if (preloadPromise) return preloadPromise;
-  preloadPromise = Promise.all(MODEL_LIST.map((m) =>
-    loader.loadAsync('assets/models/' + m.file)
-      .then((g) => {
-        g.scene.updateMatrixWorld(true);
-        const box = new THREE.Box3().setFromObject(g.scene);
-        protos[m.id] = {
-          scene: g.scene,
-          grabH: Math.max(0.4, box.max.y - box.min.y),
-          /* Grab3D rigs are origin-at-hips: feet sit at box.min.y
-             (≈ −0.9 m). The wrapper lifts the model so feet land
-             on y = 0 without touching flush math (model space). */
-          grabMinY: box.min.y,
-          cfg: m
-        };
-      })
-      .catch((e) => { console.warn('[GLB] preload failed for', m.file, e && e.message); })
-  ));
+  preloadPromise = Promise.all(MODEL_LIST.filter((m) => EAGER_IDS.has(m.id)).map(loadOne));
   return preloadPromise;
+}
+
+/* lazy-load specific models (used before a scene builds its cast);
+   resolves when every requested model is ready or failed (never
+   rejects — a failed model simply keeps its primitive fallback). */
+export function ensureModels(ids) {
+  const want = [...new Set((ids || []).filter((id) =>
+    MODEL_LIST.some((m) => m.id === id)))];
+  return Promise.all(want.map((id) =>
+    loadOne(MODEL_LIST.find((m) => m.id === id))));
 }
 
 export function glbReady(id) { return !!(protos[id] && protos[id].scene); }
 
 /* debug handle: inspect pristine (never-flushed) prototypes */
 if (typeof window !== 'undefined') window.__glbProtos = protos;
+
+/* ============================================================
+   Script-driven garment tinting (Phase 4 completion)
+   ------------------------------------------------------------
+   The GLB atlas is ONE 2048² texture with a single material, so
+   outfit COLOUR from the script ("a navy-blue suit") is applied by
+   recolouring the baked baseColor toward the target: the DOMINANT
+   non-skin hue of the atlas shifts to the target while every
+   pixel keeps its own shading (folds, seams, knit patterns).
+   Skin-hue pixels are protected unless the target is itself warm.
+   Results are cached per modelId+tint and shared by instances.
+   ============================================================ */
+const tintCache = new Map();        // "modelId|#hex" → THREE.CanvasTexture
+const tintPending = new Map();      // "modelId|#hex" → Promise<tex|null>
+
+function isSkinHSL(h, s, l) {
+  return h >= 12 && h <= 50 && s >= 0.18 && s <= 0.62 && l >= 0.28 && l <= 0.88;
+}
+
+const _hsl = { h: 0, s: 0, l: 0 };
+function rgbToHsl(r, g, b, out) {
+  r /= 255; g /= 255; b /= 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+  const l = (mx + mn) / 2;
+  out.l = l;
+  if (mx === mn) { out.h = 0; out.s = 0; return out; }
+  const d = mx - mn;
+  out.s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
+  let h;
+  if (mx === r) h = (g - b) / d + (g < b ? 6 : 0);
+  else if (mx === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  out.h = h * 60;
+  return out;
+}
+
+const _rgb = { r: 0, g: 0, b: 0 };
+function hslToRgb(h, s, l, out) {
+  h = (((h % 360) + 360) % 360) / 360;
+  if (s === 0) { const v = Math.round(l * 255); out.r = out.g = out.b = v; return out; }
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  const hk = (t) => {
+    if (t < 0) t += 1;
+    if (t > 1) t -= 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 1 / 2) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+  };
+  out.r = Math.round(hk(h + 1 / 3) * 255);
+  out.g = Math.round(hk(h) * 255);
+  out.b = Math.round(hk(h - 1 / 3) * 255);
+  return out;
+}
+
+function recolorGarment(data, targetHex) {
+  const t = { h: 0, s: 0, l: 0 };
+  new THREE.Color(targetHex).getHSL(t);
+  const tHue = t.h * 360;
+  const warm = tHue <= 60 || tHue >= 330;
+
+  /* pass 1 — dominant non-skin hue (12° bins, saturation-weighted) */
+  const bins = new Float64Array(30);
+  for (let i = 0; i < data.length; i += 4) {
+    const c = rgbToHsl(data[i], data[i + 1], data[i + 2], _hsl);
+    if (c.s < 0.12 || c.l < 0.06 || c.l > 0.97) continue;
+    if (!warm && isSkinHSL(c.h, c.s, c.l)) continue;
+    bins[Math.min(29, (c.h / 12) | 0)] += c.s;
+  }
+  let dom = 0;
+  for (let i = 1; i < 30; i++) if (bins[i] > bins[dom]) dom = i;
+  if (bins[dom] <= 0) return;                 // nothing garment-like
+  const domHue = dom * 12 + 6;
+
+  /* pass 2 — shift pixels near the dominant hue toward the target */
+  for (let i = 0; i < data.length; i += 4) {
+    const c = rgbToHsl(data[i], data[i + 1], data[i + 2], _hsl);
+    if (c.s < 0.10 || c.l < 0.05) continue;
+    if (!warm && isSkinHSL(c.h, c.s, c.l)) continue;
+    let dh = c.h - domHue;
+    if (dh > 180) dh -= 360; else if (dh < -180) dh += 360;
+    if (Math.abs(dh) > 34) continue;          // not part of the garment
+    /* hue snaps mostly to the target (±35 % of its pattern
+       variance); saturation/lightness blend toward the target so
+       folds, seams and prints survive */
+    const nh = tHue + dh * 0.35;
+    const ns = c.s + (t.s - c.s) * 0.6;
+    const nl = c.l + (t.l - c.l) * 0.45;
+    const o = hslToRgb(nh, Math.min(1, Math.max(0, ns)),
+                       Math.min(1, Math.max(0, nl)), _rgb);
+    data[i] = o.r; data[i + 1] = o.g; data[i + 2] = o.b;
+  }
+}
+
+function tintTextureAsync(modelId, tintHex, srcTex) {
+  const key = modelId + '|' + tintHex;
+  if (tintCache.has(key)) return Promise.resolve(tintCache.get(key));
+  if (tintPending.has(key)) return tintPending.get(key);
+  const img = srcTex && srcTex.image;
+  if (!img || !img.width) return Promise.resolve(null);
+  const pr = (async () => {
+    await null;                       // yield a frame first (build stays smooth)
+    try {
+      const c = document.createElement('canvas');
+      c.width = img.width; c.height = img.height;
+      const g = c.getContext('2d', { willReadFrequently: true });
+      g.drawImage(img, 0, 0);
+      const id = g.getImageData(0, 0, c.width, c.height);
+      recolorGarment(id.data, tintHex);
+      g.putImageData(id, 0, 0);
+      const tex = new THREE.CanvasTexture(c);
+      /* match the source exactly (glTF textures upload unflipped,
+         sRGB-encoded) so the atlas lands on the same UVs */
+      tex.colorSpace = srcTex.colorSpace;
+      tex.flipY = srcTex.flipY;
+      tex.wrapS = srcTex.wrapS; tex.wrapT = srcTex.wrapT;
+      tex.anisotropy = srcTex.anisotropy || 1;
+      tex.needsUpdate = true;
+      tintCache.set(key, tex);
+      return tex;
+    } catch (e) {
+      console.warn('[GLB] tint failed for', key, e && e.message);
+      tintPending.delete(key);        // allow a retry
+      return null;
+    }
+  })();
+  tintPending.set(key, pr);
+  return pr;
+}
 
 /* ============================================================
    build — synchronous (uses preloaded prototype)
@@ -302,9 +495,51 @@ function assemble(proto, p, modelId) {
     }
   });
 
-  /* ---- assemble groups: outer (app transform) → ageScale → GLB ---- */
-  const ageScale = (modelId === 'child' && p.age === 'child') ? 1
-    : (modelId === 'elderlyMan' && p.age === 'senior') ? 1
+  /* ---- script-driven garment tint (Phase 4 completion) --------
+     The atlas is a single material, so outfit COLOUR from the
+     script is applied by recolouring the baked baseColor texture
+     toward the target (skin-hue pixels protected). Each instance
+     gets its OWN material clone so a tint never leaks to other
+     characters sharing the model. */
+  const instMats = [];
+  const tintHex = p.tint || null;
+  if (tintHex) {
+    const key = modelId + '|' + tintHex;
+    clone.traverse((o) => {
+      if (!o.isMesh) return;
+      const m = o.material;
+      if (!m || !m.isMeshStandardMaterial || !m.map) return;
+      const nm = m.clone();
+      o.material = nm;
+      instMats.push(nm);
+      const cached = tintCache.get(key);
+      if (cached) { nm.map = cached; nm.needsUpdate = true; return; }
+      tintTextureAsync(modelId, tintHex, m.map).then((tex) => {
+        if (!tex || nm.userData.__dead) return;
+        nm.map = tex;
+        nm.needsUpdate = true;
+      });
+    });
+  }
+
+  /* ---- assemble groups: outer (app transform) → ageScale → GLB ----
+     Per-model native-age tables: a model is rendered AT ITS OWN
+     authentic size when the character's age matches it (babies stay
+     baby-sized, teens teen-sized), and scaled only on mismatch —
+     e.g. an adult model chosen for a child shrinks to 0.72. */
+  const MODEL_AGE_SCALE = {
+    babyCharacter:  { child: 1, teen: 1.7, adult: 2.3, senior: 2.2 },
+    child:          { child: 1, teen: 1.2, adult: 1.45, senior: 1.4 },
+    teenCharacter:  { child: 0.85, teen: 1, adult: 1.1, senior: 1.05 },
+    teenGirl:       { child: 0.85, teen: 1, adult: 1.1, senior: 1.05 },
+    hoodieTeen:     { child: 0.85, teen: 1, adult: 1.1, senior: 1.05 },
+    elderlyMan:     { child: 0.72, teen: 0.9, adult: 1, senior: 1 },
+    elderlyWoman:   { child: 0.72, teen: 0.9, adult: 1, senior: 1 },
+    fisherman:      { child: 0.72, teen: 0.9, adult: 1, senior: 1 },
+    judge:          { child: 0.72, teen: 0.9, adult: 1, senior: 1 }
+  };
+  const ageScale = MODEL_AGE_SCALE[modelId]
+    ? (MODEL_AGE_SCALE[modelId][p.age] || 1)
     : ({ child: 0.72, teen: 0.9, adult: 1, senior: 0.97 }[p.age] || 1);
   const outer = new THREE.Group();
   const inner = new THREE.Group();
@@ -384,8 +619,11 @@ function assemble(proto, p, modelId) {
 
   function dispose() {
     /* GLB geometry/materials are SHARED with the prototype — do not
-       dispose them; only per-instance face rig resources. */
+       dispose them; only per-instance face rig resources and this
+       instance's tinted material CLONES (the cached tinted texture
+       itself stays alive for other instances). */
     if (outer.parent) outer.parent.remove(outer);
+    instMats.forEach((m) => { m.userData.__dead = true; m.dispose(); });
     face.dispose();
   }
 

@@ -23,13 +23,18 @@
        quoted attribution), not from guesswork;
      • every character keeps one voice for the whole story.
    ============================================================ */
-import { parseScript } from './scriptParser.js';
+import { parseScript } from './scriptParser.js?v=14';
 import {
   buildStepGroups, guessExpression, guessMood, guessTimeOfDay, guessProps,
   guessAction, mapEnv, extractNames, guessCameraFor, guessMovementFor,
   SCHEMA_STORYBOARD
-} from './storyboard.js';
-import { modeFilter, kindAudible, assignVoices, estimateDuration } from './audioModes.js';
+} from './storyboard.js?v=14';
+import { modeFilter, kindAudible, assignVoices, estimateDuration } from './audioModes.js?v=14';
+/* Phase 4 completion: script-described characters & scenes */
+import {
+  parseCharacterDescriptions, parseSceneDescriptions
+} from './casting.js?v=14';
+import { ENVIRONMENTS } from './environments.js';
 
 /* ------------------------------------------------------------
    direction intent → rig animation id (see scriptParser intents)
@@ -87,19 +92,36 @@ export function scriptToStoryboard(text, splitter, opts = {}) {
   const parsed = parseScript(text);
   if (!parsed || !parsed.scenes.length) return { parsed, sb: null, voicePlan: null };
 
-  /* ---- stable cast + voices (one voice per name, whole story) ---- */
+  /* ---- stable cast + voices (one voice per name, whole story) ----
+     Phase 4 completion: the script's own character descriptions
+     ("David, a 35-year-old man wearing a navy-blue suit…") decide
+     each speaker's CATEGORY, so voices are age- and gender-matched;
+     library-provided categories fill the rest. */
   const storyNames = [];
   (parsed.speakers || []).forEach((s) => {
     if (s && s !== 'Narrator' && !storyNames.includes(s) && !NOT_CAST.test(s)) storyNames.push(s);
   });
-  extractNames(text).forEach((n) => {
+  /* names mentioned only INSIDE a quote ("… dear. Breakfast is
+     ready.") are speech, not new cast members — and neither are the
+     words of a SCENE HEADER ("Scene 1: Corner Cafe" → not "Cafe") */
+  const nameScan = text
+    .replace(/^\s*(?:scene|sc[eè]ne|act|part|chapter)\s*(?:[0-9]+|[ivxlcdm]+)?\s*[:.\-–—].*$/gim, ' ')
+    .replace(/^\s*(?:int|ext|int\.\s*ext|est)[.\s].*$/gim, ' ')
+    .replace(/"[^"\n]*"|\u201C[^\u201D\n]*\u201D/g, ' ');
+  extractNames(nameScan).forEach((n) => {
     if (n && !storyNames.includes(n) && !NOT_CAST.test(n)) storyNames.push(n);
   });
+
+  const charDescs = parseCharacterDescriptions(text, parsed);
+  const sceneDescs = parseSceneDescriptions(text);
+  const descCats = {};
+  charDescs.forEach((d) => { if (d.category) descCats[d.name] = d.category; });
 
   const voicePlan = assignVoices(storyNames, {
     voices: opts.voices || [],
     narratorVoice: opts.narratorVoice || null,
-    preferred: opts.preferred || {}
+    preferred: opts.preferred || {},
+    categories: Object.assign({}, opts.categories || {}, descCats)
   });
 
   /* ---- beats ---- */
@@ -270,6 +292,28 @@ export function scriptToStoryboard(text, splitter, opts = {}) {
     });
   });
 
+  /* Phase 4 completion: the script's SCENE DESCRIPTIONS override the
+     guessed environment / time-of-day / camera / props of each beat,
+     so "a dim office at night with a desk and a lamp" renders that —
+     not a generic background. The parsed block rides along on the
+     beat (b.sceneDesc) for the SCENE DESCRIPTION review section. */
+  const ENV_IDS = new Set(ENVIRONMENTS.map(e => e.id));
+  sceneDescs.forEach((sd, i) => {
+    const b = beats[i];
+    if (!b || !sd) return;
+    if (sd.environment && ENV_IDS.has(sd.environment)) b.environment = sd.environment;
+    if (sd.timeOfDay) b.timeOfDay = sd.timeOfDay;
+    if (sd.camera) b.camera = sd.camera;
+    if (sd.movement) b.movement = sd.movement;
+    if (sd.mood) b.mood = sd.mood;
+    if (sd.props && sd.props.length) {
+      const seen = new Set(b.props || []);
+      sd.props.forEach((p) => seen.add(p));
+      b.props = Array.from(seen);
+    }
+    b.sceneDesc = sd;
+  });
+
   const sb = {
     schema: SCHEMA_STORYBOARD,
     title: (String(text || '').split('\n').find(l => l.trim()) || 'My Story')
@@ -277,7 +321,7 @@ export function scriptToStoryboard(text, splitter, opts = {}) {
     names: storyNames,
     beats
   };
-  return { parsed, sb, voicePlan };
+  return { parsed, sb, voicePlan, charDescs, sceneDescs };
 }
 
 /* ============================================================

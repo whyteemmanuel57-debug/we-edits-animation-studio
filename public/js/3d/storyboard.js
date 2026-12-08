@@ -828,6 +828,9 @@ export function buildScenesFromStoryboard(sb, { characters, mkId }) {
       props: b.props,
       steps,
       actors,
+      /* Phase 4 completion: the parsed SCENE DESCRIPTION rides along
+         so the scene editor can show it for review */
+      sceneDesc: b.sceneDesc || null,
       timing: { duration: dur }
     };
     return specToScene(spec, b.heading, mkId);

@@ -11,15 +11,22 @@ import {
   buildCharacter, defaultParams, PRESETS,
   SKIN_TONES, HAIR_COLORS, HAIR_STYLES, EYE_COLORS, TOP_COLORS, BOTTOM_COLORS,
   SHOE_COLORS, BODY_TYPES, AGES, EXPRESSIONS
-} from './character.js';
+} from './character.js?v=14';
 import { ANIMATION_LIST, applyAnimation, blendAnimation, ONE_SHOT } from './animations.js';
-import { preloadGLBCharacters, MODEL_LIST } from './characterGLB.js';
+import { preloadGLBCharacters, ensureModels, MODEL_LIST, resolveModel } from './characterGLB.js?v=14';
 import { ENVIRONMENTS, ENV_BG } from './environments.js';
 import { createViewer, CAMERA_PRESETS } from './viewer.js';
-import { storyToStoryboard, buildScenesFromStoryboard, normalizeScene } from './storyboard.js';
-import { scriptToStoryboard, attachStepAudio, applyVoicePlan, renderScriptPreview, stripNamePrefix } from './phase4.js';
-import { parseScript } from './scriptParser.js';
-import { kindAudible, AUDIO_MODES } from './audioModes.js';
+import { storyToStoryboard, buildScenesFromStoryboard, normalizeScene } from './storyboard.js?v=14';
+import { scriptToStoryboard, attachStepAudio, applyVoicePlan, renderScriptPreview, stripNamePrefix } from './phase4.js?v=14';
+import { parseScript } from './scriptParser.js?v=14';
+import { kindAudible, AUDIO_MODES, EMOTION_PROSODY } from './audioModes.js?v=14';
+import {
+  CHAR_CATEGORIES, categoryById, categoryModels, pickModelFor,
+  VOICE_POOLS, NARRATOR_VOICES, poolEntryFor, voiceBaseFor,
+  parseClothing, outfitModelFor, parseCharacterDescriptions, parseSceneDescriptions,
+  ageParamFor, categoryFromAge, categoryFromText, ageFromText,
+  genderFromWords, skinFromText, hairFromText, bodyFromText, personalityFromText
+} from './casting.js?v=14';
 import { makeProp, holdOf } from './props.js';
 
 const $ = (id) => document.getElementById(id);
@@ -50,7 +57,7 @@ let state = {
   story: '',
   /* Phase 4: audio mode (narration|dialogue|combined|silent),
      narrator voice, global speed/volume and the per-name voice plan */
-  audio: { mode: 'combined', narratorVoice: '', rate: 0, volume: 100, cast: {} }
+  audio: { mode: 'combined', narratorVoice: '', rate: 0, volume: 100, cast: {}, bases: {} }
 };
 
 let tab = 'characters';
@@ -90,7 +97,7 @@ function load() {
       state = Object.assign(state, p);
       state.music = Object.assign({ ...DEFAULT_MUSIC }, p.music || {});
       state.audio = Object.assign(
-        { mode: 'combined', narratorVoice: '', rate: 0, volume: 100, cast: {} },
+        { mode: 'combined', narratorVoice: '', rate: 0, volume: 100, cast: {}, bases: {} },
         p.audio || {});
       if (!Array.isArray(state.scenes)) state.scenes = [];
       state.scenes.forEach(normalizeScene); /* migrate Phase-2 scenes → sceneSpec v1 */
@@ -150,6 +157,7 @@ function ensureAudioState() {
   if (a.rate == null) a.rate = 0;
   if (a.volume == null) a.volume = 100;
   if (!a.cast) a.cast = {};
+  if (!a.bases) a.bases = {};        /* name → {pitch,rate} voice base prosody */
   if (!a.narratorVoice) a.narratorVoice = '';
   return a;
 }
@@ -174,22 +182,31 @@ function speakerIdxOf(sc, st) {
   return st.charIndex >= 0 ? st.charIndex : -1;
 }
 /* the ONE utterance for an audible lead step — null when this mode
-   doesn't speak it (stage directions therefore always return null) */
+   doesn't speak it (stage directions therefore always return null).
+   Phase 4 completion: adds the voice's CATEGORY BASE prosody
+   (boy pitch-up, senior slow-down — voicePlan.bases) and the
+   line's EMOTION deltas on top of per-line + global delivery. */
 function utteranceFor(st, sc) {
   if (!st || !st.audio || !st.audioLead || !stepAudible(st)) return null;
   const text = String(st.audio.text || '').trim();
   if (!text) return null;
   const a = ensureAudioState();
+  const isNarr = st.audio.kind === 'narration';
   const inst = sc.chars ? sc.chars[speakerIdxOf(sc, st)] : null;
   if (st.audio.kind === 'dialogue' && inst && inst.voiceOn === false) return null;
-  const voice = st.audio.kind === 'narration'
+  const voice = isNarr
     ? (a.narratorVoice || VOICE_DEFAULT)
     : ((inst && inst.voice) || VOICE_DEFAULT);
+  const base = (a.bases && a.bases[isNarr ? 'Narrator' : ((inst && inst.name) || '')]) || null;
+  const emo = EMOTION_PROSODY[String(st.audio.emotion || '').toLowerCase()] || null;
   return {
     text, voice,
-    rate: clamp((st.audio.dRate || 0) + (a.rate || 0), -60, 100),
-    pitch: clamp(st.audio.dPitch || 0, -50, 50),
-    volume: clamp((a.volume == null ? 100 : a.volume) + (st.audio.dVol || 0), 0, 200)
+    rate: clamp((st.audio.dRate || 0) + (a.rate || 0) +
+                (base ? base.rate : 0) + (emo ? emo.rate : 0), -60, 100),
+    pitch: clamp((st.audio.dPitch || 0) +
+                 (base ? base.pitch : 0) + (emo ? emo.pitch : 0), -50, 50),
+    volume: clamp((a.volume == null ? 100 : a.volume) + (st.audio.dVol || 0) +
+                  (emo ? emo.vol : 0), 0, 200)
   };
 }
 /* fill the narrator voice dropdown once /api/voices lands */
@@ -926,6 +943,120 @@ function selectField(id, label, options, cur) {
       `<option value="${o.id}" ${o.id === cur ? 'selected' : ''}>${o.label}</option>`).join('')}</select></div>`;
 }
 
+/* ============================================================
+   Phase 4 completion · category + per-character voice helpers
+   ============================================================ */
+const FEMALE_MODELS = new Set(['woman', 'businessWoman', 'womanInSweater',
+  'teenGirl', 'elderlyWoman', 'judge']);
+/* gender-neutral actors — hair is the only weak hint we have */
+const NEUTRAL_MODELS = new Set(['child', 'teenCharacter']);
+/* the character's category (script-set wins, else derived from the
+   actor model + age) — drives the model pool AND the voice pool */
+function deriveCategory(p) {
+  if (p.category) return p.category;
+  if (p.model === 'babyCharacter') return 'baby';
+  const fem = FEMALE_MODELS.has(p.model) ||
+    (NEUTRAL_MODELS.has(p.model) &&
+     ['long', 'ponytail'].indexOf(p.hairStyle) >= 0);
+  switch (p.age) {
+    case 'child': case 'teen': return fem ? 'femaleChild' : 'maleChild';
+    case 'senior': return fem ? 'femaleSenior' : 'maleSenior';
+    default:       return fem ? 'adultFemale' : 'adultMale';
+  }
+}
+function voiceTagFor(catId, voiceId) {
+  if (voiceId) {
+    const e = poolEntryFor(catId, voiceId);
+    if (e && e.tag) return e.tag;
+    return 'custom voice';
+  }
+  const pool = VOICE_POOLS[catId] || [];
+  return pool.length ? pool.length + ' age-matched voices' : 'auto';
+}
+function voiceOptionsHtml(catId, selected) {
+  const pool = VOICE_POOLS[catId] || [];
+  const labels = new Map(VOICES.map(v => [v.id, v.label]));
+  const poolIds = new Set(pool.map(x => x.id));
+  const opt = (id, label, sel) =>
+    `<option value="${escapeHtml(id)}" ${sel ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+  let html = opt('', '✨ Auto (age-matched by the story)', !selected);
+  html += pool.map(x =>
+    opt(x.id, (labels.get(x.id) || x.id) + ' — ' + x.tag, selected === x.id)).join('');
+  html += VOICES.filter(v => !poolIds.has(v.id)).map(v =>
+    opt(v.id, v.label, selected === v.id)).join('');
+  return html;
+}
+/* preview the chosen (or pool-default) voice with its base prosody */
+async function previewCharVoice(c) {
+  const btn = $('btnCharVoicePrev');
+  const cat = deriveCategory(c.params);
+  const voice = c.voice || ((VOICE_POOLS[cat] || [])[0] || {}).id || VOICE_DEFAULT;
+  const base = poolEntryFor(cat, voice) || voiceBaseFor(voice);
+  if (btn) { btn.disabled = true; btn.textContent = '…'; }
+  ToonAudio.stopVoice();
+  try {
+    const d = await ToonAudio.speak({
+      text: 'Hi, I am ' + (c.name || 'this character') + '! Great to meet you.',
+      voice, rate: base.rate || 0, pitch: base.pitch || 0, volume: 100
+    });
+    if (ToonAudio.fallbackUsed) toast('Using browser voice (server voice unavailable)', 'err');
+    else if (d) toast('Playing in ' + voice + ' · ' + d.toFixed(1) + 's', 'ok');
+    else toast('Voice service unreachable — check the server', 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🔊 Preview'; }
+  }
+}
+
+/* ---- Phase 4 completion · CHARACTER DESCRIPTION section ---- */
+function ensureDesc(c, p, catId) {
+  if (!c.desc) {
+    c.desc = {
+      name: c.name, age: null, category: catId, clothing: '', clothingInfo: null,
+      skinTone: null, hairColor: null, hairstyle: null, bodyType: null,
+      personality: null, details: '', voice: null, scriptClothing: '',
+      user: {}, script: null
+    };
+  }
+  return c.desc;
+}
+function charDescHtml(c, p, catId) {
+  const d = c.desc || {};
+  const cat = categoryById(catId);
+  const age = d.age || ({ adult: '20–59', teen: '13–19', senior: '60+', child: '0–12' }[p.age] || '—');
+  const clothing = d.clothing ||
+    (p.outfit ? p.outfit + (p.tint ? ' · ' + p.tint : '') : '—');
+  const voiceTxt = c.voice
+    ? (c.voice.replace(/^en-[^-]+-/, '').replace(/Neural$/, '') + ' · ' + voiceTagFor(catId, c.voice))
+    : '✨ auto · ' + voiceTagFor(catId, '');
+  return `
+    <div class="desc-head">🧾 Character description
+      <span>review &amp; correct before rendering</span></div>
+    <div class="desc-grid">
+      <span><b>Name</b> ${escapeHtml(c.name)}</span>
+      <span><b>Category</b> ${cat ? cat.emoji + ' ' + escapeHtml(cat.label) : escapeHtml(catId)}</span>
+      <span><b>Approx. age</b> ${escapeHtml(String(age))}</span>
+      <span><b>Body type</b> ${escapeHtml(labelOf(BODY_TYPES, p.body))}</span>
+      <span><b>Skin tone</b> ${escapeHtml(labelOf(SKIN_TONES, p.skin))}</span>
+      <span><b>Hair</b> ${escapeHtml(labelOf(HAIR_STYLES, p.hairStyle) + ' · ' + labelOf(HAIR_COLORS, p.hairColor))}</span>
+      <span><b>Voice</b> ${escapeHtml(voiceTxt)}</span>
+      <span><b>Personality</b> ${escapeHtml(d.personality || '—')}</span>
+    </div>
+    <div class="field"><label>👗 Clothing / accessories</label>
+      <input id="fDescClothing" value="${escapeHtml(clothing === '—' ? '' : clothing)}"
+        placeholder="e.g. navy-blue suit and black shoes"></div>
+    <div class="row">
+      <div class="field"><label>🎂 Approx. age (years)</label>
+        <input id="fDescAge" type="number" min="1" max="99" value="${d.age || ''}" placeholder="e.g. 35"></div>
+      <div class="field"><label>💭 Personality</label>
+        <input id="fDescPersonality" value="${escapeHtml(d.personality || '')}"
+          placeholder="e.g. warm, stubborn"></div>
+    </div>
+    <div class="field"><label>🪪 Other identifying details</label>
+      <textarea id="fDescDetails" rows="2"
+        placeholder="e.g. carries a red umbrella, scar above the left brow">${escapeHtml(d.details || '')}</textarea></div>
+    <div class="mini-hint">Parsed from your script — edits here stick across regenerations unless the script itself changes them.</div>`;
+}
+
 function renderCharEditor() {
   const box = $('charEditor');
   const c = getChar(selCharId);
@@ -934,9 +1065,21 @@ function renderCharEditor() {
     return;
   }
   const p = c.params;
+  const catId = deriveCategory(p);
   box.innerHTML = `
     <div class="field"><label>Name</label>
       <input type="text" id="fCharName" value="${escapeHtml(c.name)}" maxlength="30"></div>
+
+    <div class="row">
+      ${selectField('fCategory', '🏷 Category', CHAR_CATEGORIES.map(k =>
+        ({ id: k.id, label: k.emoji + ' ' + k.label })), catId)}
+    </div>
+    <div class="field"><label>🗣 Voice <span class="voice-tag">${escapeHtml(
+      voiceTagFor(catId, c.voice))}</span></label>
+      <div class="voice-row">
+        <select id="fCharVoice">${voiceOptionsHtml(catId, c.voice || '')}</select>
+        <button class="btn small" id="btnCharVoicePrev" type="button">🔊 Preview</button>
+      </div></div>
 
     <div class="field"><label>🎨 Skin tone</label>${swatches(SKIN_TONES, 'skin', p.skin)}</div>
     <div class="field"><label>💇 Hair style</label>
@@ -958,6 +1101,10 @@ function renderCharEditor() {
       <div class="chips" data-key="expression">${EXPRESSIONS.map(e =>
         `<button class="chip ${e.id === p.expression ? 'active' : ''}" data-v="${e.id}">${e.label}</button>`).join('')}</div></div>
 
+    <!-- Phase 4 completion: CHARACTER DESCRIPTION — review/correct
+         the generated description BEFORE rendering -->
+    <div class="desc-box" id="charDescBox">${charDescHtml(c, p, catId)}</div>
+
     <div class="field"><label>🎬 Preview animation</label>
       <div class="anim-bar" id="animBar">${ANIMATION_LIST.map(a =>
         `<button class="chip ${a.id === previewAnim ? 'active' : ''}" data-a="${a.id}">${a.label}</button>`).join('')}</div></div>
@@ -971,8 +1118,63 @@ function renderCharEditor() {
   /* --- bindings --- */
   $('fCharName').addEventListener('input', (e) => {
     c.name = e.target.value || 'Character';
+    if (c.desc) c.desc.name = c.name;
     renderCharList();
     $('stageBadge').textContent = '👤 ' + c.name;
+    save();
+  });
+  $('fCategory').addEventListener('change', (e) => {
+    p.category = e.target.value;
+    renderCharEditor();      /* rebuild — the voice pool follows the category */
+    afterCharChange();
+  });
+  $('fCharVoice').addEventListener('change', (e) => {
+    c.voice = e.target.value || '';
+    renderCharEditor();      /* refresh the tag chip */
+    save();
+  });
+  $('btnCharVoicePrev').addEventListener('click', () => previewCharVoice(c));
+  /* CHARACTER DESCRIPTION edits — corrections persist across regenerations */
+  const dCloth = $('fDescClothing');
+  if (dCloth) dCloth.addEventListener('change', (e) => {
+    const v = e.target.value.trim();
+    const d = ensureDesc(c, p, catId);
+    d.clothing = v;
+    d.user = d.user || {}; d.user.clothing = true;
+    d.clothingInfo = parseClothing(v);
+    const info = d.clothingInfo;
+    if (info.outfit) {
+      p.outfit = info.outfit;
+      p.tint = info.color || null;
+      p.model = 'auto';                    /* the outfit decides the actor */
+      if (info.colorWord && TOP_COLORS.some(t => t.id === info.colorWord)) p.top = info.colorWord;
+      if (info.shoesWord && SHOE_COLORS.some(t => t.id === info.shoesWord)) p.shoes = info.shoesWord;
+    }
+    renderCharEditor();
+    afterCharChange();
+  });
+  const dAge = $('fDescAge');
+  if (dAge) dAge.addEventListener('change', (e) => {
+    const v = parseInt(e.target.value, 10);
+    const d = ensureDesc(c, p, catId);
+    d.age = v > 0 ? v : null;
+    d.user = d.user || {}; d.user.age = true;
+    if (d.age) p.age = ageParamFor(d.age);
+    renderCharEditor();
+    afterCharChange();
+  });
+  const dPers = $('fDescPersonality');
+  if (dPers) dPers.addEventListener('input', (e) => {
+    const d = ensureDesc(c, p, catId);
+    d.personality = e.target.value;
+    d.user = d.user || {}; d.user.personality = true;
+    save();
+  });
+  const dDet = $('fDescDetails');
+  if (dDet) dDet.addEventListener('input', (e) => {
+    const d = ensureDesc(c, p, catId);
+    d.details = e.target.value;
+    d.user = d.user || {}; d.user.details = true;
     save();
   });
   box.querySelectorAll('.swatches').forEach((sw) => {
@@ -1017,7 +1219,7 @@ function afterCharChange() {
 function duplicateChar() {
   const c = getChar(selCharId);
   if (!c) return;
-  const copy = { id: uid(), name: c.name + ' copy', params: { ...c.params } };
+  const copy = { id: uid(), name: c.name + ' copy', params: { ...c.params }, voice: c.voice || '' };
   state.characters.push(copy);
   selCharId = copy.id;
   renderCharList(); renderCharEditor(); showSelectedCharacter();
@@ -1128,6 +1330,37 @@ function duplicateScene(id) {
 /* ============================================================
    RIGHT — scene composer
    ============================================================ */
+/* ---- Phase 4 completion · SCENE DESCRIPTION section ---- */
+function sceneDescHtml(s) {
+  const d = s.spec && s.spec.sceneDesc;
+  const env = ENVIRONMENTS.find(e => e.id === s.environment);
+  if (!d) {
+    return `<div class="desc-box"><div class="desc-head">🧾 Scene description</div>
+      <div class="mini-hint">No scripted scene description for this one — the scene uses the
+      environment, camera and props chosen above. Add “Scene N:” headings plus location, time
+      and weather details to your script to drive these.</div></div>`;
+  }
+  const rows = [
+    ['📍 Location', d.location || '—'],
+    ['🌍 Environment', env ? env.label.replace(/^\S+\s*/, '') : (d.environment || '—')],
+    ['🕒 Time of day', d.timeOfDay || '—'],
+    ['⛅ Weather', d.weather || '—'],
+    ['💡 Lighting', d.lighting || '—'],
+    ['🎭 Mood', d.mood || (s.spec && s.spec.mood) || '—'],
+    ['🪑 Props / furniture', (d.props || []).join(', ') || '—'],
+    ['🧍 Character positions', (d.positions || []).join('; ') || '—'],
+    ['🎥 Camera', d.camera || s.camera || '—'],
+    ['🎞 Movement', d.movement || (s.spec && s.spec.camera && s.spec.camera.movement) || 'static']
+  ];
+  return `<div class="desc-box"><div class="desc-head">🧾 Scene description
+      <span>from your script — review before rendering</span></div>
+    <div class="desc-grid">${rows.map(([k, v]) =>
+      `<span><b>${k}</b> ${escapeHtml(String(v))}</span>`).join('')}</div>
+    ${d.details ? `<div class="desc-details">“${escapeHtml(d.details)}”</div>` : ''}
+    <div class="mini-hint">Environment &amp; camera above are editable — weather, lighting and
+    props come straight from the script text.</div></div>`;
+}
+
 function renderSceneEditor() {
   const box = $('sceneEditor');
   const s = getScene(selSceneId);
@@ -1148,6 +1381,10 @@ function renderSceneEditor() {
     <div class="field"><label>🎥 Camera</label>
       <div class="chips" data-key="camera">${CAMERA_PRESETS.map(c =>
         `<button class="chip ${c.id === s.camera ? 'active' : ''}" data-v="${c.id}">${c.label}</button>`).join('')}</div></div>
+
+    <!-- Phase 4 completion: SCENE DESCRIPTION — what the script
+         asked this scene to be (review before rendering) -->
+    ${sceneDescHtml(s)}
 
     <div class="field"><label>⏱ Duration: <span id="durVal">${sceneDur(s)}s</span></label>
       <input type="range" id="fSceneDur" min="2" max="60" step="1" value="${sceneDur(s)}"></div>
@@ -1547,7 +1784,7 @@ function renderStoryboard(sb) {
     }).join('');
 }
 
-function generate3D() {
+async function generate3D() {
   const text = $('storyInput').value.trim();
   if (!text) { toast('Type or paste your story first ✏️', 'err'); $('storyInput').focus(); return; }
   if (!ToonSplit) { toast('Story splitter not loaded', 'err'); return; }
@@ -1556,9 +1793,20 @@ function generate3D() {
   /* Phase 4: screenplay → parsed tokens → storyboard beats whose
      steps come from the tokens (stage directions = animation only) */
   const a = ensureAudioState();
-  const { parsed, sb, voicePlan } = scriptToStoryboard(text, ToonSplit, {
+  /* the LIBRARY decides each name's category + any fixed voice;
+     the script's own descriptions override it (see scriptToStoryboard) */
+  const cats = {};
+  const libPrefs = {};
+  state.characters.forEach((ch) => {
+    if (!ch || !ch.name) return;
+    cats[ch.name] = deriveCategory(ch.params);
+    if (ch.voice) libPrefs[ch.name] = ch.voice;
+  });
+  const { parsed, sb, voicePlan, charDescs } = scriptToStoryboard(text, ToonSplit, {
     mode: a.mode, voices: VOICES, narratorVoice: a.narratorVoice || null,
-    rate: a.rate, volume: a.volume, preferred: a.cast
+    rate: a.rate, volume: a.volume,
+    preferred: Object.assign({}, a.cast, libPrefs),
+    categories: cats
   });
   if (!sb || !sb.beats.length) { toast('Could not split that story — try paragraph breaks', 'err'); return; }
 
@@ -1567,6 +1815,13 @@ function generate3D() {
   attachStepAudio(scenes, sb, 0);
   applyVoicePlan(scenes, voicePlan);
   a.cast = Object.assign({}, a.cast, voicePlan.cast || {});
+  a.bases = Object.assign({}, a.bases, voicePlan.bases || {});
+
+  /* Phase 4 completion: the script's CHARACTER DESCRIPTIONS style the
+     cast — category, age, skin/hair/body, the exact outfit + colour
+     from the script ("navy-blue suit" → businessman + navy tint).
+     Applied once per library character so every scene matches. */
+  const styled = applyScriptDescriptions(scenes, charDescs);
 
   state.scenes = scenes;
   state.storyboard = sb;        /* keep the beats so they survive a reload */
@@ -1579,6 +1834,10 @@ function generate3D() {
   renderStoryboard(sb);
   renderSceneList();
   renderSceneEditor();
+
+  /* lazy-load any outfit/age models this story needs (the original
+     5 are already preloaded), then build the stage with them */
+  await ensureModels(modelsUsedBy(scenes));
   buildSceneView(scenes[0]);
   updateTransport();
   save();
@@ -1587,8 +1846,102 @@ function generate3D() {
   const spokenN = parsed.totalSpoken, dirN = parsed.totalDirections;
   const modeLabel = (AUDIO_MODES.find(m => m.id === a.mode) || {}).label || a.mode;
   toast('🎬 ' + scenes.length + ' scenes · ' + spokenN + ' spoken line' + (spokenN === 1 ? '' : 's') +
-    ' · ' + dirN + ' stage direction' + (dirN === 1 ? '' : 's') + ' (animation only) · ' + modeLabel, 'ok');
+    ' · ' + dirN + ' stage direction' + (dirN === 1 ? '' : 's') + ' (animation only) · ' + modeLabel +
+    (styled ? ' · ' + styled + ' character description' + (styled === 1 ? '' : 's') + ' applied' : ''), 'ok');
   prefetchVoices(scenes);
+}
+
+/* every GLB model id the given scenes will need (for ensureModels) */
+function modelsUsedBy(scenes) {
+  const ids = new Set();
+  (scenes || []).forEach((sc) => (sc.chars || []).forEach((ci) => {
+    const ch = getChar(ci.charId);
+    if (ch) { try { ids.add(resolveModel(defaultParams(ch.params))); } catch (e) {} }
+  }));
+  return Array.from(ids);
+}
+
+/* Phase 4 completion — apply the script's character descriptions to
+   the LIBRARY characters the cast map to (they own the look, so all
+   scenes stay consistent). User-corrected desc fields survive via
+   mergeCharacterDescs, except clothing the SCRIPT has changed. */
+function applyScriptDescriptions(scenes, charDescs) {
+  if (!charDescs || !charDescs.length) return 0;
+  const byName = new Map();
+  charDescs.forEach((d) => { if (d && d.name) byName.set(String(d.name).toLowerCase(), d); });
+  const done = new Set();
+  let n = 0;
+  (scenes || []).forEach((sc) => (sc.chars || []).forEach((ci) => {
+    const key = String(ci.name || '').toLowerCase();
+    const d = byName.get(key);
+    if (!d || done.has(ci.charId)) return;
+    done.add(ci.charId);
+    const ch = getChar(ci.charId);
+    if (ch && applyCharDesc(ch, d)) n++;
+  }));
+  return n;
+}
+
+function applyCharDesc(ch, fresh) {
+  const old = ch.desc || null;
+  const merged = mergeDesc(fresh, old);
+  ch.desc = merged;
+  const p = ch.params;
+
+  /* ---- drive the actual 3D params from the description ---- */
+  if (merged.category) p.category = merged.category;
+  if (merged.age) p.age = ageParamFor(merged.age);
+  if (merged.skinTone) p.skin = merged.skinTone;
+  if (merged.hairColor) p.hairColor = merged.hairColor;
+  if (merged.hairstyle) p.hairStyle = merged.hairstyle;
+  if (merged.bodyType) p.body = merged.bodyType;
+
+  const info = merged.clothingInfo;
+  if (info && info.outfit) {
+    p.outfit = info.outfit;
+    p.tint = info.color || null;
+    p.model = 'auto';                 /* the OUTFIT decides the actor */
+    if (info.colorWord && TOP_COLORS.some(t => t.id === info.colorWord)) {
+      p.top = info.colorWord;         /* primitive-fallback shirt colour */
+    }
+    if (info.shoesWord && SHOE_COLORS.some(t => t.id === info.shoesWord)) {
+      p.shoes = info.shoesWord;
+    }
+  } else if (p.category && p.model && p.model !== 'auto' &&
+             !categoryModels(p.category).includes(p.model)) {
+    p.model = 'auto';                 /* actor belongs to another category */
+  }
+  return true;
+}
+
+/* merge a FRESH script description with the stored one:
+   • the script wins by default (it is the source of truth);
+   • a field the USER corrected in the CHARACTER DESCRIPTION box
+     (desc.user[k]) keeps standing while the script hasn't changed
+     that field — but an EXPLICIT script clothing change always
+     applies ("established look persists unless the script changes it") */
+function normV(v) { return v == null ? '' : String(v).trim(); }
+function mergeDesc(fresh, old) {
+  const out = { ...fresh, user: (old && old.user) || {} };
+  if (!old) { out.script = { ...fresh }; return out; }
+  const sc = old.script || {};
+  for (const k of Object.keys(out)) {
+    if (k === 'name' || k === 'clothingInfo' || k === 'script' ||
+        k === 'user' || k === 'scriptClothing') continue;
+    if (!out.user[k]) continue;
+    const changed = k === 'clothing'
+      ? normV(fresh.clothing) !== normV(old.scriptClothing)
+      : normV(fresh[k]) !== normV(sc[k]);
+    if (changed) continue;            /* the script overrode it */
+    const v = old[k];
+    if (normV(v)) {
+      out[k] = v;
+      if (k === 'clothing' && old.clothingInfo) out.clothingInfo = old.clothingInfo;
+    }
+  }
+  out.scriptClothing = normV(fresh.clothing);
+  out.script = { ...fresh };
+  return out;
 }
 
 async function prefetchVoices(scenes) {
@@ -1682,14 +2035,23 @@ function scaleSceneTiming(sc, speechTotal) {
    Rebuilds the full storyboard (cheap, pure data) but swaps in
    ONLY scene i — every other scene keeps the user's edits.
    ============================================================ */
-function regenerateScene(i) {
+async function regenerateScene(i) {
   const text = ($('storyInput').value || '').trim();
   if (!text) { toast('The script box is empty — type a story first ✏️', 'err'); return; }
   if (!state.scenes[i]) return;
   const a = ensureAudioState();
-  const { parsed, sb, voicePlan } = scriptToStoryboard(text, ToonSplit, {
+  const cats = {};
+  const libPrefs = {};
+  state.characters.forEach((ch) => {
+    if (!ch || !ch.name) return;
+    cats[ch.name] = deriveCategory(ch.params);
+    if (ch.voice) libPrefs[ch.name] = ch.voice;
+  });
+  const { parsed, sb, voicePlan, charDescs } = scriptToStoryboard(text, ToonSplit, {
     mode: a.mode, voices: VOICES, narratorVoice: a.narratorVoice || null,
-    rate: a.rate, volume: a.volume, preferred: a.cast
+    rate: a.rate, volume: a.volume,
+    preferred: Object.assign({}, a.cast, libPrefs),
+    categories: cats
   });
   if (!sb || !sb.beats[i]) {
     toast('The script has no scene ' + (i + 1) + ' anymore — use “Create 3D Scenes”', 'err');
@@ -1698,16 +2060,21 @@ function regenerateScene(i) {
   const all = buildScenesFromStoryboard(sb, { characters: state.characters, mkId: uid });
   attachStepAudio(all, sb, 0);
   applyVoicePlan(all, voicePlan);
+  applyScriptDescriptions(all, charDescs);
   const fresh = all[i];
   fresh.id = state.scenes[i].id;                 /* keep the id → selection survives */
   state.scenes[i] = fresh;
   state.storyboard = sb;
   a.cast = Object.assign({}, a.cast, voicePlan.cast || {});
+  a.bases = Object.assign({}, a.bases, voicePlan.bases || {});
 
   renderScriptPreview(parsed, a.mode);
   renderStoryboard(sb);
   renderSceneList();
-  if (selSceneId === fresh.id) { renderSceneEditor(); buildSceneView(fresh); }
+  if (selSceneId === fresh.id) {
+    await ensureModels(modelsUsedBy([fresh]));
+    renderSceneEditor(); buildSceneView(fresh);
+  }
   save();
   prefetchVoices([fresh]);
   toast('↻ Scene ' + (i + 1) + ' regenerated from the script — other scenes untouched', 'ok');
@@ -2207,6 +2574,30 @@ function bindUI() {
       if (state.scenes.length) prefetchVoices(state.scenes);
     });
   }
+  /* Phase 4 completion: preview the narrator voice (with its base
+     prosody) before choosing it */
+  const narrPrev = $('btnNarrPrev');
+  if (narrPrev) {
+    narrPrev.addEventListener('click', async () => {
+      const voice = a.narratorVoice || 'en-GB-SoniaNeural';
+      const base = voiceBaseFor(voice);
+      narrPrev.disabled = true;
+      narrPrev.textContent = '…';
+      ToonAudio.stopVoice();
+      try {
+        const d = await ToonAudio.speak({
+          text: 'Once upon a time, in a land not far from here, a story began…',
+          voice, rate: base.rate || 0, pitch: base.pitch || 0, volume: 100
+        });
+        if (ToonAudio.fallbackUsed) toast('Using browser voice (server voice unavailable)', 'err');
+        else if (d) toast('Narrator: ' + voice + ' · ' + d.toFixed(1) + 's', 'ok');
+        else toast('Voice service unreachable — check the server', 'err');
+      } finally {
+        narrPrev.disabled = false;
+        narrPrev.textContent = '🔊';
+      }
+    });
+  }
   const rateEl = $('voiceRate');
   if (rateEl) {
     rateEl.value = a.rate;
@@ -2415,7 +2806,18 @@ function init() {
     aspectInfo, setAspect, setCustomAspect,
     currentSubtitleText,
     /* Phase 4 test hook — current lip-sync drive (0…1) from the voice bus */
-    lip: () => (ToonAudio.lipLevel ? ToonAudio.lipLevel() : 0)
+    lip: () => (ToonAudio.lipLevel ? ToonAudio.lipLevel() : 0),
+    /* ---- Phase 4 completion test hooks ---- */
+    audioState: () => ensureAudioState(),
+    deriveCategory, voiceTagFor, modelsUsedBy,
+    utteranceFor, stepAudible, speakerIdxOf, kindAudibleNow,
+    generate: () => generate3D(),
+    regen: (i) => regenerateScene(i),
+    casting: {
+      CHAR_CATEGORIES, VOICE_POOLS, NARRATOR_VOICES, poolEntryFor,
+      parseClothing, parseCharacterDescriptions, parseSceneDescriptions,
+      pickModelFor, outfitModelFor, categoryModels
+    }
   };
 }
 

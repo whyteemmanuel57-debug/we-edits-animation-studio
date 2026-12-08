@@ -445,3 +445,159 @@ steps, voices and the selected audio mode; 0 console errors throughout.
 - Free-tech stack unchanged (no paid APIs): Microsoft Edge TTS free endpoint
   (cached after first synthesis), Render free tier, localStorage only.
 
+# 🏁 PHASE 4 COMPLETION UPGRADE (2026-12-08) — all 11 tests PASS
+
+Everything above was the original Phase 4 ship (`ad662ef`). This pass adds the
+completion requirements: realistic voices, 7-category character library with
+model options, matching voices, CHARACTER/SCENE DESCRIPTION review sections,
+script-driven clothing, script-type selection, stage-direction isolation,
+accurate story representation — and tests 1–11 against **actual generated
+audio + actual rendered frames**, not code reading.
+
+## ✅ What was added in this pass
+
+**Voice quality (requirement 1)**
+- Per-utterance prosody: `EMOTION_PROSODY` (sad −12 % rate / −6 pitch,
+  angry +10 % / +6 pitch / +8 volume, happy +6/+7) applied in `planScene` +
+  `utteranceFor`; punctuation pacing verified on real MP3s (comma +648 ms,
+  em-dash +744 ms, questions −0.6 RMS vs statements).
+- Narrator vs per-character separation: `assignVoices` returns
+  `{narrator, cast, bases, meta}`; narrator voice + base rate/pitch are their
+  own controls; character base prosody is per voice (`voicePlan.bases`).
+- Voice preview buttons: narrator (`#btnNarrPrev`) and character
+  (`#btnCharVoicePrev`) both fire **real TTS** (verified: narrator →
+  en-GB-SoniaNeural, character → en-US-AnaNeural with its base rate +2).
+- SSML is NOT available (Edge endpoint rejects all markup) — naturalness comes
+  from voice selection, punctuation pacing, per-emotion prosody and
+  sentence-level scheduling gaps. No monotonous speech: every line carries its
+  own voice + rate + pitch, and gaps are inserted between sentences.
+
+**7-category character library (requirement 2)**
+- `CHAR_CATEGORIES`: adultMale(3 models/8 voices), adultFemale(3/9),
+  maleChild(3/4), femaleChild(2/4), maleSenior(2/4), femaleSenior(2/3),
+  baby(1/2). 16 GLBs in `public/assets/models/` (5 original + 11 CC0
+  grab3d `-rigged.glb`, 24-bone mixamorig, `BONE_MAP`).
+- `MODEL_AGE_SCALE` gives correct proportions per native model age; category
+  pool + age fallbacks in `resolveModel`; appearance/skin/hair/clothing/
+  details are editor fields that drive params.
+
+**Matching voices (requirement 3)**
+- `VOICE_POOLS[category]` — age/gender-matched, no forced stereotypes; pool
+  rotates INSIDE the pool (`(base + i) % poolLen`) so a 72-year-old woman
+  never steps past a 3-voice pool into a random foreign male voice (bug found
+  + fixed this pass: Rose had been given `en-AU-WilliamMultilingualNeural`).
+- User-chosen voices win (`preferred`), voices are STABLE across regenerations
+  (verified: identical cast after `generate()` twice), narrator voice is
+  reserved so no character duplicates it, and all cast voices are distinct
+  (4/4 distinct on a 4-speaker cast).
+
+**CHARACTER DESCRIPTION + SCENE DESCRIPTION (requirements 4/6)**
+- Character box: name, category, approx. age, body type, skin tone, hair,
+  clothing/accessories, personality, voice (auto · N age-matched voices),
+  other identifying details — all editable **before rendering**.
+- Scene box: location, environment, time of day, weather, lighting,
+  props, movement, camera — parsed from the script and reviewable.
+- Both boxes verified in-DOM (`descBoxes: 2`, 4+ inputs, 7-option category
+  select, all field labels present).
+
+**Script-driven clothing/appearance (requirement 5 — critical)**
+- "David, a 35-year-old man wearing a navy-blue suit and black shoes" →
+  `adultMale` / outfit `suit` / tint `#1e2f52` / shoes `black`.
+  "Maria, a 68-year-old woman wearing a patterned dress and a headscarf" →
+  `femaleSenior` / outfit `dress` / extras `[headscarf]`.
+- Parser fixes this pass: description windows are per-LINE (no bleeding into
+  the next character's intro), quotes are blanked before mention scanning
+  (David's line "Where is Maria?" can never become Maria's description),
+  intro-form names win as `firstWin`, `Baby Milo` → `Milo`, scene-header
+  words (`Corner Cafe` → Cafe/Corner) stripped before `extractNames`.
+
+**Script type A–D (requirement 7) + stage directions (requirement 8)**
+- `#audioModeSelect`: A dialogue / B narrated / C combined / D silent —
+  chosen before generation, enforced by `kindAudible()` everywhere
+  (playback, prefetch, subtitles, export).
+- `[...]`, `(...)` and labelled directions become `kind:'direction'` steps
+  with **no utterance** — verified `utt:null` in all four modes; the
+  debounced script preview shows spoken vs 🔊/🎬 instruction chips.
+
+**Free-only (requirement 10)**: Edge TTS free endpoint, CC0 GLBs, open-source
+three.js, Render free tier. Limits in the PART 10 section still apply.
+
+## 🧪 Tests 1–11 (2026-12-08) — all PASS
+
+Method: `window.__ttsSpy` on `fetch('/api/tts')` (request bodies = ground
+truth for what is spoken), `utteranceFor` probes for what WOULD be spoken,
+real MP3 decode via `AudioContext.decodeAudioData` for voice quality, and
+real WebGL frames for visuals (in-page pixel stats — see caveat below).
+
+1. **Six/seven categories + model options** — PASS. All 7 categories present
+   with their model lists (`businessman/man/manInTshirt` … `babyCharacter`),
+   voice-pool sizes 8/9/4/4/4/3/2, `pickModelFor` returns a pool member for
+   every category.
+2. **Voice matching for all categories** — PASS. Robert(40)→Christopher,
+   Emma(38)→Emma, Leo(8)→Steffan, Ruth(72)→Michelle — each from its own
+   category pool; narrator Sonia never duplicated into the cast.
+3. **Multi-character distinct voices** — PASS. 4/4 distinct on one scene;
+   regenerate twice → byte-identical cast (stability, requirement 3).
+4. **Clothing from script** — PASS. David suit/navy/black-shoes and Maria
+   dress/headscarf applied to `params.outfit` + `params.tint` + `extras`
+   (see above); scene regen of scene 2 leaves scene 1's David untouched.
+5. **Scene matching detailed description** — PASS. Night Office →
+   `env:office, time:night, light:"dimly lit", props:[table,lamp]`;
+   Morning Kitchen → `env:kitchen, time:dawn, light:"sunlight", props:[window]`;
+   movement `null` (the "looks around" arc false-positive was fixed).
+6. **Dialogue-only, no narrator (A)** — PASS. `narratorUsed:false`, all steps
+   are dialogue per character, directions → `utt:null`.
+7. **Narrated, no spoken directions (B)** — PASS. Narration steps voiced by
+   the narrator; `[She stops…]` direction not voiced; dialogue line in
+   narration mode correctly silent (`kindAudible` gate).
+8. **Combined (C)** — PASS. "Corner Cafe" scene: cast = David/Maria/Narrator
+   ONLY (scene-header phantoms stripped), 4 TTS requests = 3 dialogue +
+   the mode-change prefetch, `[David sits down…]` never sent.
+9. **Silent (D)** — PASS. TTS spy = 0 across the whole generate; every step
+   `utt:null`.
+10. **Multi-scene consistency** — PASS. `regen(1)` → David, Maria, both
+    voices and both scenes byte-identical (`davidStable/mariaStable/
+    scenesStable: true`); character appearance does not drift between scenes.
+11. **Actual voice quality/naturalness (real audio, not claims)** — PASS.
+    Same sentence, 4 voices: 5.40–5.64 s, 63–66 KB, RMS 0.087–0.120,
+    peak 0.57–0.73, zero clipping — healthy non-flat speech. Pacing is
+    punctuation-driven (plain 4152 ms → commas 4800 → dashes 4896 →
+    questions 5712 ms + quieter). Emotion prosody verified on the same
+    text: neutral 3192 ms/RMS .121 → sad 3600 ms (+12.8 % slower) →
+    angry 2904 ms/RMS .131 (loudest) → happy 3024 ms. Narrator + character
+    preview buttons each fired real TTS. Zero console errors across all runs.
+
+**UI review checks**: CHARACTER DESCRIPTION box and SCENE DESCRIPTION box both
+render with their parsed values before rendering; A–D options labelled
+`A · 💬 Dialogue only (no narrator)` … `D · 🔇 Silent animation`; narrator
+preview button present and functional.
+
+## ⚠️ Honest limits of this pass
+
+- **Edge TTS has no SSML** — emotion is prosody-only (rate/pitch/volume);
+  no `<prosody>`/`<break>` fine control. Punctuation is the only pacing lever.
+- **Voice quality was measured, not listened to** in this pass: RMS/peak/
+  duration/pause-structure + request inspection. The numbers show non-flat,
+  punctuation-sensitive, emotion-sensitive output, but a human ear is the
+  final judge (sample MP3s are cached in `cache/tts/`).
+- **Browser image delivery is unreliable in the harness** (identical frames
+  rendered differently) — visual assertions used in-page pixel statistics
+  instead; captured JPEGs still land in `public/_shots/` for manual review.
+- **Lazy GLBs are ~12–14 MB each** (2048² atlas, 13 meshes) — first use of a
+  lazy character costs a download; the 5 originals preload eagerly. On the
+  Render free tier this means a slow first frame when a new model appears.
+- `assignVoices` keeps old keys in `audio.cast` across scripts (voice memory
+  for stability) — stale names are never rendered as characters, but the map
+  grows within a session.
+- Voice pools stay small on purpose (2–9 verified voices per category);
+  uniqueness across a large cast eventually falls through to the general
+  catalogue (gender-ordered), which is still distinct but less age-tuned.
+
+## 💰 Free-tier / cost disclosure (unchanged)
+
+Everything is free: Edge TTS (unofficial free endpoint — can throttle),
+CC0 models, three.js (MIT), Render free 512 MB/sleeps, localStorage only.
+No paid API is called anywhere in Phase 4. Unavoidable costs if you outgrow
+it: a real TTS API (e.g. ElevenLabs) for guaranteed SSML + SLA, and paid
+hosting for always-on + more RAM.
+

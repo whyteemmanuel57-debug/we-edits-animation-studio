@@ -118,8 +118,20 @@ function pullQuoted(line) {
   const bStrip = before.replace(/\s*[:]?\s*$/, '');
   const bVerb = bStrip.match(/^(.*?)\b([A-Za-zÀ-þ]+)$/);
   if (bVerb && verbRe.test(bVerb[2])) {
-    const namePart = bVerb[1].replace(/\s*[:]?\s*$/, '').trim();
-    const nm = namePart.match(/([A-ZÀ-Þ][\w'\-]*(?:\s+[A-ZÀ-Þ][\w'\-]*){0,2})$/);
+    let namePart = bVerb[1].replace(/\s*[:]?\s*$/, '').trim();
+    let nm = namePart.match(/([A-ZÀ-Þ][\w'\-]*(?:\s+[A-ZÀ-Þ][\w'\-]*){0,2})$/);
+    if (!nm || !nm[0] || NOT_A_NAME.test(nm[0])) {
+      /* description between the name and the tag
+         ("Robert, a 40-year-old man wearing a grey jacket, said:")
+         → the sentence SUBJECT is the speaker */
+      const lead = namePart.match(/^([A-ZÀ-Þ][\w'\-]*(?:\s+[A-ZÀ-Þ][\w'\-]*){0,2})(?=[\s,])/);
+      if (lead && lead[0] && !NOT_A_NAME.test(lead[0]) &&
+          !/^(?:a|an|the|and|but|then|so|when|while|after|before|there|here)$/i.test(lead[0])) {
+        nm = lead;
+        /* the whole subject+appositive+tag is not narration */
+        namePart = '';
+      }
+    }
     if (nm && nm[0] && !NOT_A_NAME.test(nm[0])) {
       speaker = titleCase(nm[0]);
       narrBefore = namePart.slice(0, nm.index).trim();
@@ -144,6 +156,47 @@ function pullQuoted(line) {
    ============================================================ */
 export function parseScript(text) {
   const rawLines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  /* ---- Phase 4 completion: INLINE stage directions ----
+     "[ David walks to the desk ] He looks around anxiously" and
+     "(She smiles warmly) They laugh together" put the direction in
+     the MIDDLE of a prose line, so the line-anchored rules below
+     would miss it and the voice would read the brackets aloud.
+     Pull each [ .. ] / ( .. ) onto its own line first (never from
+     inside a quoted line) so it becomes a real direction token. */
+  const expandInline = (line) => {
+    const s = line.trim();
+    if (!s || s.startsWith('[') || /^\([^)]+\)$/.test(s)) return [line];
+    if (SCENE_MARK.test(s) || SCREENPLAY_MARK.test(s)) return [line];
+    const labelled = LABELLED_SPEAKER.test(s) || MIXED_LABEL.test(s);
+    if (!/\[[^\]]{1,300}\]/.test(s) &&
+        !(labelled === false && /\([^)]{1,160}\)/.test(s))) return [line];
+    const inQuote = (idx) => {
+      const before = s.slice(0, idx);
+      return ((before.match(/["“”]/g) || []).length % 2) === 1;
+    };
+    const re = /\[[^\]]{1,300}\]|\([^)]{1,160}\)/g;
+    const out = [];
+    let last = 0, mm;
+    while ((mm = re.exec(s))) {
+      /* parentheticals stay in dialogue quotes and after "NAME said:" */
+      if (mm[0][0] === '(' && (labelled || inQuote(mm.index))) continue;
+      if (inQuote(mm.index)) continue;
+      if (mm.index > last) {
+        const prose = s.slice(last, mm.index).trim();
+        if (prose) out.push(prose);
+      }
+      out.push(mm[0]);
+      last = mm.index + mm[0].length;
+    }
+    if (!out.length) return [line];
+    const tail = s.slice(last).trim();
+    if (tail) out.push(tail);
+    return out;
+  };
+  const lines = [];
+  rawLines.forEach((l) => expandInline(l).forEach((x) => lines.push(x)));
+  rawLines.length = 0;
+  lines.forEach((l) => rawLines.push(l));
   const scenes = [];
   let cur = null;
   let pendingQuote = null;   /* multi-line [ direction still open */

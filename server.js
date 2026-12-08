@@ -31,7 +31,14 @@ app.use(express.static(path.join(ROOT, 'public'), {
 app.use(express.json({ limit: '2mb' }));
 app.use(express.raw({ type: ['video/webm', 'application/octet-stream'], limit: '500mb' }));
 
-/* ---------------- voices offered in the UI ---------------- */
+/* ---------------- voices offered in the UI ----------------
+   Phase 4 completion: the free Edge endpoint publishes its FULL
+   neural catalogue (300+ voices, no key / no quota). We fetch it
+   once, cache it to disk (cache/voices.json · 7-day TTL) and serve
+   it English-first with gender / locale / personality metadata so
+   the character voice pickers can offer age- and style-appropriate
+   options. The original hand-picked 13 remain as the offline
+   fallback. Shape stays [{ id, label, … }] for old clients. */
 const VOICES = [
   { id: 'en-US-AriaNeural',    label: 'Aria · US female' },
   { id: 'en-US-JennyNeural',   label: 'Jenny · US female' },
@@ -48,7 +55,83 @@ const VOICES = [
   { id: 'zh-CN-XiaoxiaoNeural', label: 'Xiaoxiao · 中文' }
 ];
 
-app.get('/api/voices', (req, res) => res.json(VOICES));
+const VOICES_FILE = path.join(ROOT, 'cache', 'voices.json');
+const VOICES_TTL = 7 * 24 * 3600 * 1000;
+let voicesMem = null;
+let voicesReq = null;
+
+function prettyVoiceName(short) {
+  const n = String(short || '').replace(/Neural$/i, '').split('-').pop() || String(short);
+  return n.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+}
+function shapeVoice(v) {
+  const locale = v.Locale || '';
+  const region = locale.split('-')[1] || (/^en/i.test(locale) ? 'EN' : locale);
+  const female = /female/i.test(v.Gender || '');
+  let personalities = '';
+  if (v.VoiceTag && Array.isArray(v.VoiceTag.VoicePersonalities)) {
+    personalities = v.VoiceTag.VoicePersonalities.join(', ');
+  }
+  return {
+    id: v.ShortName,
+    label: prettyVoiceName(v.ShortName) + ' · ' + region + ' ' + (female ? 'female' : 'male'),
+    gender: female ? 'female' : 'male',
+    locale,
+    localeName: v.LocaleName || '',
+    friendly: v.FriendlyName || '',
+    personalities
+  };
+}
+function sortVoices(list) {
+  const seen = new Set();
+  const out = [];
+  for (const v of list) { if (v && v.id && !seen.has(v.id)) { seen.add(v.id); out.push(v); } }
+  const rank = (v) => (/^en-/i.test(v.locale || '') ? 0 : 1);
+  out.sort((a, b) => rank(a) - rank(b) ||
+    String(a.locale).localeCompare(String(b.locale)) ||
+    a.gender.localeCompare(b.gender) ||
+    a.label.localeCompare(b.label));
+  return out;
+}
+
+async function loadVoices() {
+  if (voicesMem) return voicesMem;
+  if (voicesReq) return voicesReq;
+  voicesReq = (async () => {
+    let disk = null;
+    try {
+      const j = JSON.parse(fs.readFileSync(VOICES_FILE, 'utf8'));
+      if (j && Array.isArray(j.voices) && j.voices.length) disk = j;
+    } catch (e) { /* no cache yet */ }
+    if (disk && Date.now() - (disk.at || 0) < VOICES_TTL) {
+      voicesMem = disk.voices;
+      return voicesMem;
+    }
+    try {
+      const { MsEdgeTTS } = require('msedge-tts');
+      const raw = await new MsEdgeTTS({ connectionTimeoutMs: 8000 }).getVoices();
+      const list = sortVoices((Array.isArray(raw) ? raw : [])
+        .filter((v) => v && v.ShortName && v.Status !== 'Deprecated')
+        .map(shapeVoice));
+      if (!list.length) throw new Error('empty catalogue');
+      voicesMem = list;
+      fs.writeFile(VOICES_FILE, JSON.stringify({ at: Date.now(), voices: list }),
+        () => { /* best-effort cache */ });
+      return voicesMem;
+    } catch (e) {
+      console.warn('[voices] live catalogue failed:', e.message);
+      if (disk) { voicesMem = disk.voices; return voicesMem; }   /* any age */
+      voicesMem = VOICES.slice();                                /* hand-picked 13 */
+      return voicesMem;
+    }
+  })();
+  return voicesReq;
+}
+
+app.get('/api/voices', async (req, res) => {
+  try { res.json(await loadVoices()); }
+  catch (e) { res.json(VOICES); }
+});
 
 app.get('/api/health', (req, res) => {
   res.json({ ok: true, ffmpeg: Boolean(ffmpegPath), tts: true });

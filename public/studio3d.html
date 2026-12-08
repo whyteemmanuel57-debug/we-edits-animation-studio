@@ -10,7 +10,7 @@
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='18' fill='%2312121c'/><text y='.78em' font-size='72' x='50' text-anchor='middle'>🎬</text></svg>">
 <link rel="apple-touch-icon" href="/icon-192.png">
 <link rel="stylesheet" href="styles.css">
-<link rel="stylesheet" href="studio3d.css">
+<link rel="stylesheet" href="studio3d.css?v=14">
 <!-- tells the browser where to find the Three.js library (all local, no internet) -->
 <script type="importmap">
 { "imports": {
@@ -115,21 +115,24 @@
         <h2><span class="step">1</span> Your Script</h2>
       </div>
       <textarea id="storyInput" placeholder="Scene 1: At home&#10;Mia woke up and waved hello to her robot friend R0-B0.&#10;&#10;Scene 2: In the park&#10;Mia met Ben on the bench. Ben said: &quot;Look at this balloon!&quot; Mia gasped in surprise, then they walked home together."></textarea>
-      <!-- Phase 4: how the audio of this script should be built -->
+      <!-- Phase 4: how the audio of this script should be built
+           (script TYPE — A–D — chosen BEFORE generation) -->
       <div class="audio-modes" id="audioModes" title="Choose who speaks in the final animation">
         <label class="mode-row">
-          <em>Audio mode</em>
+          <em>Script type</em>
           <select id="audioModeSelect">
-            <option value="narration">🎙️ Narrated storytelling</option>
-            <option value="dialogue">💬 Character conversations</option>
-            <option value="combined" selected>🎭 Combined (narration + dialogue)</option>
-            <option value="silent">🔇 Silent animation (no speech)</option>
+            <option value="dialogue">A · 💬 Dialogue only (no narrator)</option>
+            <option value="narration">B · 🎙️ Narrated storytelling</option>
+            <option value="combined" selected>C · 🎭 Combined (narration + dialogue)</option>
+            <option value="silent">D · 🔇 Silent animation (no speech)</option>
           </select>
         </label>
-        <label class="mode-row">
+        <div class="mode-row with-btn">
           <em>Narrator voice</em>
           <select id="narratorVoice"><option value="">loading…</option></select>
-        </label>
+          <button id="btnNarrPrev" class="btn" type="button"
+                  title="Preview the narrator voice">🔊</button>
+        </div>
         <label class="mode-row">
           <em>Speed</em>
           <input type="range" id="voiceRate" min="-50" max="50" value="0">
@@ -282,7 +285,7 @@
 <script src="js/splitter.js"></script>
 <script src="js/audio.js"></script>
 <!-- the 3D studio itself (ES module) -->
-<script type="module" src="js/3d/studio.js"></script>
+<script type="module" src="js/3d/studio.js?v=14"></script>
 <!-- PWA: offline shell (same service worker for both pages) -->
 <script>
   if ('serviceWorker' in navigator) {

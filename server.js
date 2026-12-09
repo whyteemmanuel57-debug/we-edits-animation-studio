@@ -21,7 +21,10 @@ fs.mkdirSync(TMP_DIR, { recursive: true });
 
 /* always revalidate code assets (ETag → cheap 304s) so an edited
    .js/.css/.html is never served stale from the browser cache */
+/* the 3D studio is the ONLY workspace: / and /index.html both lead there */
+app.get('/index.html', (req, res) => res.redirect('/studio3d.html'));
 app.use(express.static(path.join(ROOT, 'public'), {
+  index: 'studio3d.html',
   setHeaders(res, filePath) {
     if (/\.(js|mjs|cjs|css|html)$/.test(filePath)) {
       res.setHeader('Cache-Control', 'no-cache');

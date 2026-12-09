@@ -24,7 +24,7 @@
    casting.js (age-shaped base prosody), the narrator owns its own
    separate pool, and emotion reaches TTS through EMOTION_PROSODY.
    ============================================================ */
-import { VOICE_POOLS, NARRATOR_VOICES, voiceBaseFor, poolEntryFor } from './casting.js?v=23';
+import { VOICE_POOLS, NARRATOR_VOICES, voiceBaseFor, poolEntryFor } from './casting.js?v=25';
 
 export const AUDIO_MODES = [
   { id: 'dialogue', label: 'A · Character conversations', emoji: '💬',

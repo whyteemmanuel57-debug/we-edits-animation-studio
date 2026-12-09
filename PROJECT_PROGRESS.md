@@ -714,3 +714,120 @@ script types A–D, stage directions, tests 1–11, free-only tech) plus this
 5-area final acceptance are green. Phase 5 (export/render pipeline work)
 is prepared but must not begin until the final report is confirmed.
 
+# 🎨 INTERFACE REDESIGN & UX PASS (2026-12-09) — DONE (Phase 5 still not started)
+
+Preserve-first pass over the existing application: no rebuild, no feature
+loss — the 3D studio's structure, renderers and workflows were kept and
+re-skinned / re-organised. Verified live in the browser (computed styles,
+layout metrics, real generate flow), not just in code.
+
+## 1. 📝 SCRIPT INPUT — improved, not duplicated
+
+- The existing script box was promoted into a dedicated, clearly visible
+  section: tab renamed **📝 Script** (opens first), panel head
+  **“1 · SCRIPT INPUT”** with a live **Saved ✓ / Saving…** state pill.
+- New toolbar: **💡 Example** (loads a full sample exercising scenes,
+  dialogue and directions — replace asks for confirm) and **➕ Scene**
+  (inserts `Scene N:` at the cursor, auto-numbered), plus an inline
+  format reminder (`Name: text` / `"…" said Name` / `[walks in]` / `(smiles)`).
+- Clear **✨ Generate Animation** action (renamed from “Create 3D
+  Scenes from Script”, same handler) with an explanatory hint below.
+- **Fixed a real gap:** typing alone never called `save()` — a draft was
+  lost on reload unless Generate ran. The input listener now debounced-
+  autosaves (350 ms) → verified: type → “Saving…” → “Saved ✓” → draft in
+  localStorage → restored on reload.
+- Works unchanged with the existing systems: script types A–D + narrator
+  voice/speed/volume under the box, spoken-vs-animation preview, storyboard
+  panel, `scriptToStoryboard` generation (verified: example → 2 scenes,
+  2 beats, “5 spoken · 3 animation instructions”).
+
+## 2. 🎨 LIGHT MODE / DARK MODE — full dual-theme system
+
+- **Toggle:** 🌙/☀️ button in the top bar; `data-theme` set by an inline
+  head script *before first paint* (no flash); choice persisted in
+  `localStorage['we-edits-theme']` (first run follows
+  `prefers-color-scheme`); `<meta theme-color>` follows the theme.
+- **Consistent, not background-only:** `styles.css` was refactored to
+  semantic tokens (`:root` = light, `[data-theme="dark"]` overrides) and
+  `studio3d.css` component colours (audio modes, script preview, step
+  editor, description boxes, voice tags, regen buttons, ratio inputs…)
+  became tokens too. Verified by computed style in both themes: body,
+  topbar, panels, buttons, textareas, selects, strips, cards, modals,
+  scrollbars, warn/danger states all switch (e.g. panel `#fff/#e8e7f5` ↔
+  `#16162a/#292945`; script panel `#f7f6ff` ↔ `#171a26`).
+- Native widgets follow via `color-scheme`; `--muted` legacy alias now
+  resolves to the themed muted ink (it previously fell back to a fixed
+  grey). Focus-visible outlines added for keyboard users.
+
+## 3. 🚫 2D STUDIO REMOVED COMPLETELY
+
+- Deleted: `public/index.html`, `js/app.js`, `js/scenes.js`,
+  `js/engine.js`, `js/exporter.js` (verified nothing else referenced them;
+  the 3D page only loads `splitter.js` + `audio.js`, which stayed).
+- Navigation: the “🎬 2D Studio” top-bar link is gone; no 2D/3D switching
+  anywhere (grep clean across `public/*.html`).
+- Server: `/` now serves `studio3d.html` directly (`index:` option) and
+  `/index.html` redirects there for old links.
+- Service worker: 2D files dropped from precache, missing Phase-4 modules
+  added (`scriptParser`, `phase4`, `audioModes`, `casting`, `props`,
+  `splitter`), VERSION bumped `we-edits-v2 → v3` so old caches purge.
+- README / ROADMAP updated to the 3D-only reality. Shared features kept:
+  script editing, storyboard, audio, project management, export, PWA.
+
+## 4. 🧭 INTERFACE REDESIGN (structure & polish)
+
+- **Workflow-first ordering:** tabs are now **📝 Script → 👤 Characters →
+  🎬 Scenes** with numbered steps (1 SCRIPT INPUT / 2 Character Library /
+  3 Scenes) and paired “✏️ Edit …” right panels — the studio opens on the
+  script, exactly where a new user should start.
+- **Right-hand Script panel = the 10-step workflow** (open project → type
+  script → script type → characters → scenes → generate → storyboard →
+  preview → edit → export) replacing the old 4-line “How it works”.
+- **Project management:** Scenes footer is now **🗋 New** (clears scenes +
+  script, keeps the character library, confirm-guarded — verified:
+  2→0 scenes, storyboard/preview hidden, 7 characters kept) +
+  **⬇ Save project** + **⬆ Open** (existing JSON export/import, relabelled).
+- Buttons, chips, cards, pills, modals, toasts, scrollbars re-styled on
+  the token system for a uniform premium look; consistent panel heads,
+  section titles (`.comp-title`), hover/focus states; viewport,
+  subtitles, transport, music/quality bar untouched functionally.
+
+## 5. 📱 RESPONSIVE — verified at 390 / 768 / 1440 px
+
+Measured inside same-origin iframes (media queries respond to iframe
+viewport): **no horizontal overflow at any width**; 1440 → 3-column
+330/698/340; 768 → single column, topbar wraps (211 px), generate button
+full-width; 390 → single column, topbar wraps (243 px), tabs scroll
+(`overflow-x: auto`), toolbar/tool-hint stack, transport wraps, actions
+fit, 44 px touch targets ≤420 px. New ≤420 px tier added. (Stage
+min-height reads 0 px because Phase-3 JS sizes the box inline —
+pre-existing, intentional.)
+
+## ✅ Test evidence (this pass)
+
+- Generate flow: 💡 Example → ✨ Generate Animation → 2 scenes, 2
+  storyboard beats, 8 preview rows, tab auto-switches to Scenes, 0 console errors.
+- Autosave: type → Saving… → Saved ✓ → localStorage → restored on reload.
+- Theme: toggle → persisted → survives reload (beats system preference);
+  both themes' computed colours captured for15+ key elements.
+- Tabs: script/characters/scenes round-trip switches left+right panels and
+  badge correctly; audio controls intact (4 script types, 315 narrator
+  voices, rate/volume, music, 4 quality tiers, 6 ratios + custom).
+- Routes: `/` → 3D studio (contains “SCRIPT INPUT”), `/index.html` →
+  redirect → 3D studio, 0 console errors throughout.
+- All changed JS syntax-checked (`node --check`); module cache bumped
+  `?v=25`.
+
+## ⚠️ Honest notes
+
+- Screenshots couldn't be captured (desktop window hidden from the
+  harness) — verification used computed styles + layout metrics instead
+  (same pixel-stats approach as earlier passes).
+- `prefers-color-scheme` is honoured only on FIRST visit; after that the
+  explicit toggle always wins (by design — the user's choice is remembered).
+- PWA `manifest` theme/background colors stay `#12121c` (OS chrome is not
+  themeable at runtime).
+
+**Status: interface pass COMPLETE and verified. Phase 5 remains prepared
+and NOT started — awaiting the final go-ahead.**
+

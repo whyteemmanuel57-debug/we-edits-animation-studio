@@ -84,7 +84,7 @@ In-place upgrade of the working Phase 3 studio (no rebuild, Phases 1–3 untouch
 - [x] **Branding: WE Edits Animation Studio** — app name, dashboard, browser
       title, favicon, PWA-less UI labels, download filenames
       (`we-edits-*.mp4/.json`) everywhere; **logo slot** prepared: drop your own
-      `logo.png` next to `index.html` / `studio3d.html` and it appears
+      `logo.png` next to `studio3d.html` and it appears
       automatically (neutral 🎬 until then — no invented logo)
 - [x] **Free/online posture** — everything local & FOSS: local TTS
       (`msedge-tts`), bundled `ffmpeg-static`, local Three.js copy; no paid

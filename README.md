@@ -1,15 +1,26 @@
 # 🎬 WE Edits Animation Studio
 
-Turn any story into an animated cartoon video — 2D or 3D — no animation skills needed.
+Turn any story into a cinematic 3D animated video — no animation skills needed.
 
-Type a story → WE Edits splits it into scenes → each scene becomes an animated
-2D cartoon (SVG + JavaScript) with backgrounds, characters, subtitles, neural
-voice-over and background music → preview → export as an MP4.
+Type or paste a script → WE Edits splits it into scenes → each scene becomes a
+**3D animated shot** with rigged characters, environments, camera work, neural
+voice-over, lip-sync and background music → preview → export as an MP4.
 
-**🧊 Free 3D cartoon studio** — build reusable 3D characters
-(skin, hair, clothes, body, age, expression), animate them with the built-in
-animations, place them in 9 low-poly environments, compose scenes from your
-story and export 3D videos as MP4. Open it with the **🎬 3D Studio** button.
+**One studio, exclusively 3D** — the 2D studio was removed in the interface
+redesign pass: `/` now opens the 3D workspace directly. You build reusable 3D
+characters (skin, hair, clothes, body, age, expression, script-driven
+outfits), animate them with the built-in animations, place them in low-poly
+environments, compose scenes from your script and export 3D videos as MP4.
+
+**🎨 Light & Dark mode** — a theme toggle in the top bar switches the whole
+application (panels, forms, cards, editors, modals) between professionally
+designed light and dark themes; the choice is remembered across visits.
+
+**📝 SCRIPT INPUT** — a dedicated, clearly visible script section: type or
+paste your full script, add dialogue (`Name: text` / `"…" said Name`),
+non-spoken directions (`[walks in]` / `(smiles)`), split it into scenes with
+`Scene 1:` markers, autosave drafts and resume editing later, then press
+**✨ Generate Animation**.
 
 **🎬 Cinematic 3D quality + storyboards (Phase 3)** — the 3D studio now
 renders with film lighting (ACES tone mapping, image-based light, soft shadows,
@@ -34,16 +45,26 @@ own `logo.png` next to the pages to brand the header.
 
 ## ✨ Features
 
-1. **Story box** — paste or type any story / script / idea
-2. **Automatic scene splitting** — understands `Scene 1:` markers, chapters and paragraphs
-3. **Cartoon scenes** built with HTML, CSS, SVG and JavaScript (10 backgrounds, 5 characters)
-4. **Colorful 2D visuals** — clouds, stars, waves, cars, rockets, blinking characters…
-5. **Preview each scene** — ▶ button on every scene card
-6. **Edit anything** — duration, title, narration, subtitle, background, animation, character
-7. **Subtitles + voice-over** — 13 neural voices (server-side synthesis)
+1. **SCRIPT INPUT** — type or paste your complete script; edit and format it,
+   add dialogue and non-spoken movement/expression directions, split scenes
+   with `Scene 1:` markers; drafts autosave and resume on your next visit
+2. **✨ Generate Animation** — one clear action turns the script into scenes,
+   cast, storyboard, timings and voices
+3. **Script types A–D** — dialogue only, narrated, combined, or silent
+4. **Character library** — 7 presets + unlimited custom characters with
+   script-driven descriptions, clothing and category-matched voices
+5. **Scene editor** — environment, camera, time of day, characters, steps,
+   narration and subtitles for every scene
+6. **Storyboard review** — every beat visible before/after generation
+7. **Neural voice-over + lip-sync** — 300+ free voices, emotion prosody,
+   speaker-accurate assignment
 8. **Background music** — 3 built-in tracks generated live (no files, no copyright)
-9. **Full video preview** — play the whole timeline
-10. **Export MP4** — recorded with MediaRecorder + converted with ffmpeg
+9. **Full video preview** — play the whole timeline with subtitles
+10. **Export MP4** — recorded with MediaRecorder + converted with ffmpeg,
+    7 aspect ratios including custom W×H
+11. **🎨 Light / Dark theme** — one toggle, applied consistently everywhere,
+    remembered between visits
+12. **Responsive** — works on desktops, laptops, tablets and phones
 
 ### 🧊 Phase 2 — 3D studio features
 
@@ -97,53 +118,45 @@ cd "C:\Users\Eno\Downloads\Write Promo Video Script_files\ai-animation-studio"
 node server.js
 ```
 
-Then open your browser at: **http://localhost:3000** (2D studio)
-or **http://localhost:3000/studio3d.html** (3D studio).
+Then open your browser at: **http://localhost:3000** — it opens the 3D
+studio directly (the old `/index.html` redirects there too).
 
 > Already installed for you: Node.js, express, ffmpeg, Three.js (local copy)
 > and the voice service. Everything runs offline — no subscriptions, no credits.
 
-## 🖱️ How to use it (2D)
+## 🖱️ How to use it
 
-1. Press **✨ Example Story** (or paste your own story in the box)
-2. Press **✨ Create Scenes from Story** — scenes appear on the left with thumbnails
-3. Click a scene to select it, then edit it on the right:
-   - title, narration (what the voice says), subtitle text
-   - duration slider, background, animation style, character
-   - turn voice-over / subtitle on or off, preview the voice (🔊 Play)
-4. Press **▶** or `Space` to play · `←` `→` to jump between scenes
-5. Pick **🎵 Background music** and its volume at the bottom
-6. Press **▶ Full Preview** to watch the entire video
-7. Press **⬇ Export MP4** — keep the tab visible while it renders, then the
-   file downloads automatically as `we-edits-video.mp4`
-
-## 🖱️ How to use it (3D) — open with the 🧊 3D Studio button
-
-1. **👤 Characters tab** — click a character, change skin / hair / clothes /
+1. **📝 Script tab** (opens first) — type or paste your script into
+   **SCRIPT INPUT** (💡 Example fills a sample). Use `Scene 1:` markers to
+   split scenes, `Name: text` or `"…" said Name` for dialogue and
+   `[walks in]` / `(smiles)` for non-spoken directions. Your draft autosaves
+2. **Choose the script type** (A dialogue · B narration · C combined ·
+   D silent) and the narrator voice, speed and volume
+3. **👤 Characters tab** — click a character, change skin / hair / clothes /
    body / age / expression with one click; press **+ New** or **⧉ Duplicate**
    to build your cast; pick a **🎬 Preview animation** to watch it move
-2. **🎬 Scenes tab** — press **+ Add**, choose the 🌍 environment and 🎥 camera,
-   press **+ Add character**, then drag the sliders to move / turn / resize it,
-   choose its 😊 animation, 🗣 narration and 💬 subtitle
-3. **📖 Story tab** — paste a story (use `Scene 1:` markers or paragraphs) and
-   press **✨ Create 3D Scenes from Story** — a **storyboard** appears with one
-   card per beat (environment, time of day, mood, action, camera, props).
-   The story is *understood*, not just split: characters keep their identity
-   across scenes, every spoken line gets its own speaker and timing, compound
-   actions play in order, and the camera picks a shot that fits the moment
-   (two-shot / over-the-shoulder for dialogue, close-up for a reaction, wide
-   for 3+ characters). Click a beat to preview that scene in 3D
-4. Pick the export shape in the top bar — **16:9 · 9:16 · 1:1 · 4:5 · 4:3 · 3:2**
+4. **✨ Generate Animation** — the script becomes scenes plus a **storyboard**
+   (one card per beat: environment, time of day, mood, action, camera, props).
+   The script is *understood*, not just split: characters keep their identity
+   across scenes, every spoken line gets its own speaker and timing, stage
+   directions stay non-spoken, compound actions play in order, and the camera
+   picks a shot that fits the moment
+5. **🎬 Scenes tab** — review every scene: environment, 🎥 camera, ☀️ time of
+   day, characters, ordered steps, narration/subtitles, per-character voices;
+   click a storyboard beat to preview that scene in 3D
+6. Pick the export shape in the top bar — **16:9 · 9:16 · 1:1 · 4:5 · 4:3 · 3:2**
    or type a **custom width × height** — the viewport shows the exact framing
    of your video; switching ratios never touches your scenes
-5. Choose ⚡ **Preview** or ✨ **Final** quality next to the music bar
-   (Preview is light on 8 GB RAM; exports always render in Final quality)
-6. Press **▶ Preview** to watch the whole video, then **⬇ Export MP4**
+7. Choose the render **Quality** next to the music bar (Draft/Standard are
+   light while editing; exports always render in Cinematic quality)
+8. Press **▶ Preview** to watch the whole video, then **⬇ Export MP4**
    (keep the tab visible — rendering runs in real time)
-7. **Storage** — your work auto-saves; use **⬇ Export JSON** to back up
-   characters or the entire project as files
-8. **Your logo** — put a `logo.png` next to `index.html` / `studio3d.html`
-   and it replaces the 🎬 header icon automatically (nothing is generated for you)
+9. **🎨 Theme** — the 🌙/☀️ button in the top bar switches light/dark mode
+10. **Storage** — your work auto-saves in the browser; **🗋 New** starts a
+    fresh project (keeps your character library), **⬇ Save project** /
+    **⬆ Open** move projects between computers as JSON files
+11. **Your logo** — put a `logo.png` next to `studio3d.html`
+    and it replaces the 🎬 header icon automatically (nothing is generated for you)
 
 ## 📁 Project layout
 
@@ -153,26 +166,27 @@ ai-animation-studio/
 ├── package.json         # deps: express, ffmpeg-static, msedge-tts, three
 ├── cache/tts/           # generated voice clips (auto-created)
 └── public/
-    ├── index.html       # the 2D studio interface
-    ├── studio3d.html    # the 3D studio interface
-    ├── styles.css       # shared theme
-    ├── studio3d.css     # 3D studio styles
+    ├── studio3d.html    # THE studio interface (3D only — the 2D studio was removed)
+    ├── styles.css       # base theme + light/dark design tokens
+    ├── studio3d.css     # 3D studio styles (component tokens, responsive)
     ├── vendor/three/    # local Three.js copy (no internet needed)
     └── js/
-        ├── splitter.js  # story → scenes (shared by 2D & 3D)
-        ├── scenes.js    # SVG backgrounds, characters, animations (2D)
-        ├── audio.js     # music generator + voice-over player (shared)
-        ├── engine.js    # playback engine (2D preview & export)
-        ├── exporter.js  # records 2D video → WebM → MP4
-        ├── app.js       # 2D UI wiring
+        ├── splitter.js  # script → scenes/sentences (text utilities)
+        ├── audio.js     # music generator + voice-over player
         └── 3d/
+            ├── studio.js        # main UI wiring, tabs, theme, export, storage
+            ├── scriptParser.js  # script → tokens (dialogue vs stage directions)
+            ├── phase4.js        # script-to-animation bridge, script preview
+            ├── audioModes.js    # script types A–D, voice fitting
+            ├── casting.js       # categories, voice pools, descriptions
+            ├── storyboard.js    # story → storyboard → sceneSpec v1
             ├── character.js     # parametric rigged 3D characters
-            ├── animations.js    # 21 procedural animations (Phase 2 + 3.5)
+            ├── characterGLB.js  # high-detail GLB actors + outfits
+            ├── animations.js    # 21 procedural animations
             ├── environments.js  # 9 low-poly environments + lighting presets
-            ├── materials.js     # stylized-PBR material factory (Phase 3)
-            ├── storyboard.js    # story → storyboard → sceneSpec v1 (Phase 3 → 3.5: cast, speakers, ordered actions, blocking, camera)
-            ├── viewer.js        # WebGL renderer + camera + controls
-            └── studio.js        # 3D UI wiring, composer, export, storage
+            ├── materials.js     # stylized-PBR material factory
+            ├── props.js         # scene props
+            └── viewer.js        # WebGL renderer + camera + controls
 ```
 
 ## 🛠 Troubleshooting

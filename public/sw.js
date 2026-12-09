@@ -8,30 +8,29 @@
    To release an update: bump VERSION below. Old caches are
    deleted on activate, so users pick up new files next visit.
    ============================================================ */
-const VERSION = 'we-edits-v2';
+const VERSION = 'we-edits-v3';
 const PRECACHE = [
   '/',
-  '/index.html',
   '/studio3d.html',
   '/styles.css',
   '/studio3d.css',
   '/manifest.webmanifest',
   '/icon.svg',
-  '/js/app.js',
   '/js/audio.js',
-  '/js/engine.js',
-  '/js/exporter.js',
-  '/js/scenes.js',
   '/js/splitter.js',
   '/js/3d/studio.js',
   '/js/3d/viewer.js',
   '/js/3d/storyboard.js',
+  '/js/3d/scriptParser.js',
+  '/js/3d/phase4.js',
+  '/js/3d/audioModes.js',
+  '/js/3d/casting.js',
+  '/js/3d/props.js',
   '/js/3d/character.js',
   '/js/3d/characterGLB.js',
   '/js/3d/animations.js',
   '/js/3d/materials.js',
   '/js/3d/environments.js',
-  '/js/3d/props.js',
   '/vendor/three/three.module.js',
   '/vendor/three/three.core.js',
   '/vendor/three/addons/controls/OrbitControls.js',

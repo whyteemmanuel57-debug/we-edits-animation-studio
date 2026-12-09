@@ -11,22 +11,22 @@ import {
   buildCharacter, defaultParams, PRESETS,
   SKIN_TONES, HAIR_COLORS, HAIR_STYLES, EYE_COLORS, TOP_COLORS, BOTTOM_COLORS,
   SHOE_COLORS, BODY_TYPES, AGES, EXPRESSIONS
-} from './character.js?v=23';
+} from './character.js?v=25';
 import { ANIMATION_LIST, applyAnimation, blendAnimation, ONE_SHOT } from './animations.js';
-import { preloadGLBCharacters, ensureModels, MODEL_LIST, resolveModel } from './characterGLB.js?v=23';
+import { preloadGLBCharacters, ensureModels, MODEL_LIST, resolveModel } from './characterGLB.js?v=25';
 import { ENVIRONMENTS, ENV_BG } from './environments.js';
 import { createViewer, CAMERA_PRESETS } from './viewer.js';
-import { storyToStoryboard, buildScenesFromStoryboard, normalizeScene } from './storyboard.js?v=23';
-import { scriptToStoryboard, attachStepAudio, applyVoicePlan, renderScriptPreview, stripNamePrefix } from './phase4.js?v=23';
-import { parseScript } from './scriptParser.js?v=23';
-import { kindAudible, AUDIO_MODES, EMOTION_PROSODY, voiceFitsCategory } from './audioModes.js?v=23';
+import { storyToStoryboard, buildScenesFromStoryboard, normalizeScene } from './storyboard.js?v=25';
+import { scriptToStoryboard, attachStepAudio, applyVoicePlan, renderScriptPreview, stripNamePrefix } from './phase4.js?v=25';
+import { parseScript } from './scriptParser.js?v=25';
+import { kindAudible, AUDIO_MODES, EMOTION_PROSODY, voiceFitsCategory } from './audioModes.js?v=25';
 import {
   CHAR_CATEGORIES, categoryById, categoryModels, pickModelFor,
   VOICE_POOLS, NARRATOR_VOICES, poolEntryFor, voiceBaseFor,
   parseClothing, outfitModelFor, parseCharacterDescriptions, parseSceneDescriptions,
   ageParamFor, categoryFromAge, categoryFromText, ageFromText,
   genderFromWords, skinFromText, hairFromText, bodyFromText, personalityFromText
-} from './casting.js?v=23';
+} from './casting.js?v=25';
 import { makeProp, holdOf } from './props.js';
 
 const $ = (id) => document.getElementById(id);
@@ -38,6 +38,19 @@ const ToonAudio = window.ToonAudio;
 const LS_KEY = 'toonforge3d-v1';
 const DEFAULT_MUSIC = { track: 'happy', volume: 0.55, on: true };
 const VOICE_DEFAULT = 'en-US-AriaNeural';
+/* sample script shown by 💡 Example — exercises scenes, dialogue and
+   non-spoken directions exactly as the parser accepts them */
+const EXAMPLE_SCRIPT =
+`Scene 1: Morning at the warehouse
+Elena checked the manifest twice and frowned. She said: "The shipment arrives before noon."
+Marcus wiped his hands on his overalls and laughed. [He lifts a heavy crate onto the trolley]
+Elena: Then we better start loading.
+(STAGE DIRECTION: Marcus nods and walks to the forklift)
+
+Scene 2: The loading bay
+The forklift hums as crates stack up neatly by the door. Marcus wipes his brow and smiles proudly.
+Elena said: "Perfect — we are ready for departure."
+[The truck pulls away out of the yard]`;
 
 /* ============================================================
    state
@@ -84,11 +97,16 @@ let cancelExport = false;
 let saveTimer = null;
 function save() {
   clearTimeout(saveTimer);
+  const ind = $('scriptSaved');
+  if (ind) { ind.textContent = 'Saving…'; ind.classList.remove('saved'); }
   saveTimer = setTimeout(() => {
     try {
       state.story = $('storyInput').value;
       localStorage.setItem(LS_KEY, JSON.stringify(state));
-    } catch (e) { /* quota — ignore */ }
+      if (ind) { ind.textContent = 'Saved ✓'; ind.classList.add('saved'); }
+    } catch (e) {
+      if (ind) { ind.textContent = 'Not saved (storage full)'; ind.classList.remove('saved'); }
+    }
   }, 350);
 }
 function load() {
@@ -2533,10 +2551,29 @@ function setTab(name) {
   } else {
     const s = getScene(selSceneId);
     if (s) buildSceneView(s);
-    $('stageBadge').textContent = '📖 Story → 3D';
+    $('stageBadge').textContent = '📝 Script → 3D';
     renderCharList();
   }
   viewer.invalidate();
+}
+
+/* ============================================================
+   theme — LIGHT / DARK, remembered across visits
+   ============================================================ */
+function currentTheme() {
+  return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+}
+function applyTheme(t, persist) {
+  document.documentElement.dataset.theme = t;
+  const b = $('btnTheme');
+  if (b) {
+    b.textContent = t === 'dark' ? '☀️' : '🌙';
+    b.title = t === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
+    b.setAttribute('aria-label', b.title);
+  }
+  const m = document.querySelector('meta[name="theme-color"]');
+  if (m) m.content = t === 'dark' ? '#0c0c15' : '#f4f5fb';
+  if (persist) { try { localStorage.setItem('we-edits-theme', t); } catch (e) {} }
 }
 
 function bindUI() {
@@ -2583,6 +2620,25 @@ function bindUI() {
 
   /* scenes */
   $('btnAddScene').addEventListener('click', addScene);
+  $('btnNewProject').addEventListener('click', () => {
+    if ((state.scenes.length || ($('storyInput').value || '').trim()) &&
+        !confirm('Start a new project? This clears your scenes and script. Your character library is kept.')) return;
+    pausePlayback();
+    state.scenes = [];
+    state.storyboard = null;
+    state.story = '';
+    $('storyInput').value = '';
+    $('scriptPreview').hidden = true;
+    $('storyboardPanel').classList.add('hidden');
+    selSceneId = null; selInst = 0; curIdx = -1; time = 0;
+    renderSceneList();
+    renderSceneEditor();
+    buildSceneView(null);
+    updateTransport();
+    setTab('story');
+    save();
+    toast('New project started 🗋 — your character library was kept', 'ok');
+  });
   $('sceneList').addEventListener('click', (e) => {
     const card = e.target.closest('.scene-card');
     if (!card) return;
@@ -2623,6 +2679,34 @@ function bindUI() {
 
   /* story */
   $('btnGenerate').addEventListener('click', generate3D);
+
+  /* theme toggle (light / dark, remembered) */
+  applyTheme(currentTheme(), false);
+  $('btnTheme').addEventListener('click', () =>
+    applyTheme(currentTheme() === 'dark' ? 'light' : 'dark', true));
+
+  /* script input tools: sample script + scene marker */
+  $('btnExampleScript').addEventListener('click', () => {
+    const el = $('storyInput');
+    if (el.value.trim() && !confirm('Replace the current script with the example?')) return;
+    el.value = EXAMPLE_SCRIPT;
+    el.dispatchEvent(new Event('input'));
+    el.focus();
+    toast('Example script loaded — edit it or press ✨ Generate Animation', 'ok');
+  });
+  $('btnSceneBreak').addEventListener('click', () => {
+    const el = $('storyInput');
+    const n = (el.value.match(/^[ \t]*(scene|act|part|chapter)\s+\d+/gim) || []).length + 1;
+    const pos = el.selectionStart != null ? el.selectionStart : el.value.length;
+    const before = el.value.slice(0, pos);
+    const lead = before.trim() ? (before.endsWith('\n') ? '\n' : '\n\n') : '';
+    const insert = lead + 'Scene ' + n + ': ';
+    el.value = before + insert + el.value.slice(el.selectionEnd != null ? el.selectionEnd : pos);
+    const np = before.length + insert.length;
+    el.setSelectionRange(np, np);
+    el.focus();
+    el.dispatchEvent(new Event('input'));
+  });
 
   /* ---- Phase 4: audio mode · narrator voice · speed · volume ---- */
   const a = ensureAudioState();
@@ -2690,10 +2774,11 @@ function bindUI() {
       save();
     });
   }
-  /* live spoken-vs-animation preview while typing */
+  /* live spoken-vs-animation preview while typing (+ autosave the draft) */
   let previewTimer = null;
   const storyEl = $('storyInput');
   if (storyEl) storyEl.addEventListener('input', () => {
+    save();                      /* debounce 350 ms — the draft survives a reload */
     clearTimeout(previewTimer);
     previewTimer = setTimeout(refreshScriptPreview, 450);
   });
@@ -2828,6 +2913,14 @@ function init() {
 
   bindUI();
 
+  /* script input: reflect the restored draft immediately */
+  const saveInd = $('scriptSaved');
+  if (saveInd) {
+    const hasDraft = ($('storyInput').value || '').trim().length > 0;
+    saveInd.textContent = hasDraft ? 'Saved ✓' : 'Auto-saved';
+    if (hasDraft) saveInd.classList.add('saved');
+  }
+
   /* Cinematic 3D: load the high-detail GLB actors in the
      background; until they arrive, buildCharacter falls back to
      the primitive builder. When ready, swap the stage over. */
@@ -2852,7 +2945,7 @@ function init() {
   renderCharEditor();
   renderSceneList();
   updateTransport();
-  setTab('characters');
+  setTab('story');               /* the studio opens on SCRIPT INPUT */
   refreshScriptPreview();          /* Phase 4: restore spoken/animation preview */
   $('stageEmpty').classList.add('hidden');
 

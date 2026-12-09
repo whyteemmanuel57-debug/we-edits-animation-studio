@@ -4,13 +4,25 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>WE Edits · Animation Studio</title>
-<meta name="theme-color" content="#12121c">
+<meta name="theme-color" content="#f4f5fb">
 <meta name="description" content="Write a story → get a cinematic 3D animated video. Runs entirely in your browser.">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='18' fill='%2312121c'/><text y='.78em' font-size='72' x='50' text-anchor='middle'>🎬</text></svg>">
 <link rel="apple-touch-icon" href="/icon-192.png">
+<script>
+  /* apply the saved theme BEFORE any CSS paints (no flash) */
+  (function () {
+    try {
+      var t = localStorage.getItem('we-edits-theme');
+      if (t !== 'light' && t !== 'dark') {
+        t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+      }
+      document.documentElement.dataset.theme = t;
+    } catch (e) { document.documentElement.dataset.theme = 'light'; }
+  })();
+</script>
 <link rel="stylesheet" href="styles.css">
-<link rel="stylesheet" href="studio3d.css?v=23">
+<link rel="stylesheet" href="studio3d.css?v=25">
 <!-- tells the browser where to find the Three.js library (all local, no internet) -->
 <script type="importmap">
 { "imports": {
@@ -44,14 +56,14 @@
     </div>
   </div>
 
-  <nav class="tabs" id="mainTabs">
-    <button class="tab active" data-tab="characters">👤 Characters</button>
+  <nav class="tabs" id="mainTabs" aria-label="Studio sections">
+    <button class="tab active" data-tab="story">📝 Script</button>
+    <button class="tab" data-tab="characters">👤 Characters</button>
     <button class="tab" data-tab="scenes">🎬 Scenes</button>
-    <button class="tab" data-tab="story">📖 Story</button>
   </nav>
 
   <div class="top-actions">
-    <a class="btn ghost" href="index.html" title="Switch to the 2D studio">🎬 2D Studio</a>
+    <button id="btnTheme" class="btn ghost" title="Switch between light and dark mode" aria-label="Switch theme">🌙</button>
     <button id="btnPreviewAll" class="btn ghost" title="Play the whole video from the start">▶ Preview</button>
     <!-- Phase 3 → 3.5: export aspect-ratio selector (preview = final file) -->
     <div class="ratio-pick" id="ratioPick" title="Export aspect ratio — the viewport previews the exact framing">
@@ -77,9 +89,9 @@
   <aside class="panel left-panel">
 
     <!-- Characters tab -->
-    <div id="tabCharacters" class="tab-page">
+    <div id="tabCharacters" class="tab-page hidden">
       <div class="panel-head">
-        <h2><span class="step">1</span> Character Library <span id="charCount" class="pill">0</span></h2>
+        <h2><span class="step">2</span> Character Library <span id="charCount" class="pill">0</span></h2>
         <button id="btnNewChar" class="btn small" title="Create a new character">+ New</button>
       </div>
       <div id="charList" class="scene-list">
@@ -96,27 +108,35 @@
     <!-- Scenes tab -->
     <div id="tabScenes" class="tab-page hidden">
       <div class="panel-head">
-        <h2><span class="step">1</span> Scenes <span id="sceneCount" class="pill">0</span></h2>
+        <h2><span class="step">3</span> Scenes <span id="sceneCount" class="pill">0</span></h2>
         <button id="btnAddScene" class="btn small" title="Add an empty scene">+ Add</button>
       </div>
       <div id="sceneList" class="scene-list">
         <div class="empty-state">Your 3D scenes will appear here.<br>Create them from a story or add manually.</div>
       </div>
       <div class="io-row">
-        <button id="btnExportProject" class="btn small" title="Save the whole project as a file">⬇ Export project</button>
-        <button id="btnImportProject" class="btn small" title="Load a project from a file">⬆ Import</button>
+        <button id="btnNewProject" class="btn small" title="Start a fresh project (keeps your character library)">🗋 New</button>
+        <button id="btnExportProject" class="btn small" title="Save the whole project as a file">⬇ Save project</button>
+        <button id="btnImportProject" class="btn small" title="Open a project from a file">⬆ Open</button>
         <input type="file" id="fileImportProject" accept=".json,application/json" class="hidden">
       </div>
     </div>
 
-    <!-- Story tab -->
-    <div id="tabStory" class="tab-page hidden">
+    <!-- Script tab -->
+    <div id="tabStory" class="tab-page">
       <div class="panel-head">
-        <h2><span class="step">1</span> Your Script</h2>
+        <h2><span class="step">1</span> SCRIPT INPUT</h2>
+        <span id="scriptSaved" class="save-state" title="Your script is saved in this browser automatically — close the tab and come back any time">…</span>
+      </div>
+      <div class="script-tools">
+        <button id="btnExampleScript" class="btn small" type="button" title="Fill the editor with a sample script">💡 Example</button>
+        <button id="btnSceneBreak" class="btn small" type="button" title="Insert a scene marker at the cursor — scenes split here">➕ Scene</button>
+        <span class="tool-hint">dialogue: <b>Name: text</b> or <b>“…” said Name</b><br>direction: <b>[walks in]</b> or <b>(smiles)</b></span>
       </div>
       <textarea id="storyInput" placeholder="Scene 1: At home&#10;Mia woke up and waved hello to her robot friend R0-B0.&#10;&#10;Scene 2: In the park&#10;Mia met Ben on the bench. Ben said: &quot;Look at this balloon!&quot; Mia gasped in surprise, then they walked home together."></textarea>
       <!-- Phase 4: how the audio of this script should be built
            (script TYPE — A–D — chosen BEFORE generation) -->
+      <div class="comp-title">🎙️ Script type &amp; voices</div>
       <div class="audio-modes" id="audioModes" title="Choose who speaks in the final animation">
         <label class="mode-row">
           <em>Script type</em>
@@ -145,8 +165,8 @@
         </label>
       </div>
 
-      <button id="btnGenerate" class="btn primary big">✨ Create 3D Scenes from Script</button>
-      <div class="hint">Write a story (use “Scene 1:” markers or paragraphs). WE Edits picks the environment, the cast, ordered actions, speakers and the best camera for every scene — you can change everything afterwards in the <strong>Scenes</strong> tab. Name your characters and they will keep the same look in every scene.</div>
+      <button id="btnGenerate" class="btn primary big" title="Parse the script and build the 3D scenes, cast and storyboard">✨ Generate Animation</button>
+      <div class="hint">Type or paste your full script above — use <strong>“Scene 1:”</strong> markers to split it into scenes. WE Edits picks the environment, the cast, ordered actions, speakers and the best camera for every scene. You can change everything afterwards in the <strong>Scenes</strong> tab. Named characters keep the same look in every scene.</div>
       <!-- Phase 4: spoken vs animation-instruction preview -->
       <div id="scriptPreview" class="script-preview" hidden>
         <div class="sp-legend">
@@ -222,9 +242,9 @@
   <aside class="panel right-panel">
 
     <!-- Characters tab editor -->
-    <div id="editCharacters" class="tab-page">
+    <div id="editCharacters" class="tab-page hidden">
       <div class="panel-head">
-        <h2><span class="step">2</span> Edit Character</h2>
+        <h2>✏️ Edit Character</h2>
       </div>
       <div id="charEditor" class="editor-body">
         <div class="empty-state">Select a character on the left.</div>
@@ -234,26 +254,32 @@
     <!-- Scenes tab editor -->
     <div id="editScenes" class="tab-page hidden">
       <div class="panel-head">
-        <h2><span class="step">2</span> Edit Scene</h2>
+        <h2>✏️ Edit Scene</h2>
       </div>
       <div id="sceneEditor" class="editor-body">
         <div class="empty-state">Select a scene to edit it.</div>
       </div>
     </div>
 
-    <!-- Story tab editor -->
+    <!-- Script tab editor -->
     <div id="editStory" class="tab-page hidden">
       <div class="panel-head">
-        <h2><span class="step">2</span> How it works</h2>
+        <h2>📋 Your workflow</h2>
       </div>
       <div class="editor-body">
         <div class="howto">
-          <p><strong>1.</strong> Write your story on the left.</p>
-          <p><strong>2.</strong> Press <em>Create 3D Scenes</em>.</p>
-          <p><strong>3.</strong> Open the <em>Scenes</em> tab to review, rearrange and restyle every scene.</p>
-          <p><strong>4.</strong> Press <em>▶ Preview</em> to watch it, then <em>⬇ Export MP4</em> to save the video.</p>
+          <ol>
+            <li><b>Open or create a project</b> — 🎬 Scenes tab → 🗋 New / ⬇ Save / ⬆ Open.</li>
+            <li><b>Type or paste your script</b> in SCRIPT INPUT (left).</li>
+            <li><b>Choose the script type</b> A–D and the narrator voice.</li>
+            <li><b>Define your characters</b> — 👤 Characters tab: looks, clothing, voice.</li>
+            <li><b>Describe scenes</b> — environments and cameras are picked for you, then editable.</li>
+            <li><b>✨ Generate Animation</b> — builds the storyboard and 3D scenes.</li>
+            <li><b>Review the storyboard</b> below the script, beat by beat.</li>
+            <li><b>▶ Preview</b> the whole video, edit any scene, then <b>⬇ Export MP4</b>.</li>
+          </ol>
           <hr>
-          <p class="hint">Everything runs free on your computer — no AI credits, no subscriptions. Voice-over uses the free offline voice service included with the app.</p>
+          <p class="hint">Everything runs free on your computer — no AI credits, no subscriptions. Your script and project are saved in this browser automatically.</p>
         </div>
       </div>
     </div>
@@ -281,11 +307,11 @@
 
 <div id="toasts" class="toasts"></div>
 
-<!-- classic scripts (shared with the 2D studio) -->
+<!-- classic shared scripts (text splitter + audio engine) -->
 <script src="js/splitter.js"></script>
 <script src="js/audio.js"></script>
 <!-- the 3D studio itself (ES module) -->
-<script type="module" src="js/3d/studio.js?v=23"></script>
+<script type="module" src="js/3d/studio.js?v=25"></script>
 <!-- PWA: offline shell (same service worker for both pages) -->
 <script>
   if ('serviceWorker' in navigator) {

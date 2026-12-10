@@ -37,7 +37,7 @@ import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js';
 import { makeMat } from './materials.js';
 import { defaultParams, primHeight } from './character.js';
 /* casting.js is dependency-free (no THREE) — no import cycle */
-import { outfitModelFor, pickModelFor } from './casting.js?v=25';
+import { outfitModelFor, pickModelFor } from './casting.js?v=28';
 
 /* ---------------- model catalogue (CC0 · grab3d.com) ----------------
    Phase 4 completion: 16 rigged models covering all 7 character
@@ -135,10 +135,12 @@ export function resolveModel(p) {
    through ensureModels() so first paint stays 8 GB-RAM friendly. */
 const EAGER_IDS = new Set(['man', 'woman', 'child', 'elderlyMan', 'robot']);
 const loading = Object.create(null);       // id → Promise<proto|null>
+const loadFailed = new Map();              // id → error message (visible, NOT silent)
 
 function loadOne(m) {
   if (protos[m.id]) return Promise.resolve(protos[m.id]);
   if (loading[m.id]) return loading[m.id];
+  loadFailed.delete(m.id);                 /* a new attempt clears the old failure */
   loading[m.id] = loader.loadAsync('assets/models/' + m.file)
     .then((g) => {
       g.scene.updateMatrixWorld(true);
@@ -156,6 +158,7 @@ function loadOne(m) {
     })
     .catch((e) => {
       console.warn('[GLB] load failed for', m.file, e && e.message);
+      loadFailed.set(m.id, (e && e.message) || 'unknown network error');
       delete loading[m.id];          /* allow a retry later */
       return null;
     });
@@ -180,6 +183,27 @@ export function ensureModels(ids) {
 
 export function glbReady(id) { return !!(protos[id] && protos[id].scene); }
 
+/* FIX 1 (character-quality regression): build paths used to guess.
+   Now every caller can ask what state a model is in and either wait
+   (idle/loading), retry (failed) or show a real error — never a
+   silent low-quality stand-in. */
+export function modelLoadState(id) {
+  if (protos[id] && protos[id].scene) return 'ready';
+  if (!MODEL_LIST.some((m) => m.id === id)) return 'unknown';
+  if (loadFailed.has(id)) return 'failed';
+  if (loading[id]) return 'loading';
+  return 'idle';                    /* known model, not requested yet */
+}
+export function modelFileOf(id) {
+  const m = MODEL_LIST.find((x) => x.id === id);
+  return m ? m.file : null;
+}
+export function modelErrorOf(id) { return loadFailed.get(id) || null; }
+export function clearModelFailure(id) {
+  loadFailed.delete(id);
+  delete loading[id];
+}
+
 /* debug handle: inspect pristine (never-flushed) prototypes */
 if (typeof window !== 'undefined') window.__glbProtos = protos;
 
@@ -197,8 +221,14 @@ if (typeof window !== 'undefined') window.__glbProtos = protos;
 const tintCache = new Map();        // "modelId|#hex" → THREE.CanvasTexture
 const tintPending = new Map();      // "modelId|#hex" → Promise<tex|null>
 
+/* FIX: deliberately broad. This model's skin is SALMON (hue 8–14°)
+   and desaturated in highlights — the old window (h 12–50) let the
+   FACE into the "garment" pass, which won the dominant-hue vote
+   (domHue 6° instead of the navy suit's 228°) and painted the whole
+   face pink. Warm hues 340–55 with skin-like saturation/lightness
+   are now treated as skin by BOTH passes. */
 function isSkinHSL(h, s, l) {
-  return h >= 12 && h <= 50 && s >= 0.18 && s <= 0.62 && l >= 0.28 && l <= 0.88;
+  return (h <= 55 || h >= 340) && s >= 0.10 && s <= 0.68 && l >= 0.24 && l <= 0.90;
 }
 
 const _hsl = { h: 0, s: 0, l: 0 };
@@ -239,29 +269,51 @@ function hslToRgb(h, s, l, out) {
 }
 
 function recolorGarment(data, targetHex) {
-  const t = { h: 0, s: 0, l: 0 };
-  new THREE.Color(targetHex).getHSL(t);
-  const tHue = t.h * 360;
-  const warm = tHue <= 60 || tHue >= 330;
+  const t = srgbHsl(targetHex);
+  const tHue = t.h;
+  const isWarm = (h) => h <= 60 || h >= 330;
+  /* dark warm = hair, brows, shoes, leather, deep skin shadows */
+  const isDarkWarm = (h, l) => (h <= 55 || h >= 345) && l < 0.45;
+  /* light warm = skin / blouse highlights that must stay put */
+  const isWarmLight = (h, s, l) => isWarm(h) && l >= 0.55 && s <= 0.68;
 
-  /* pass 1 — dominant non-skin hue (12° bins, saturation-weighted) */
+  /* pass 1 — dominant GARMENT hue (12° bins, saturation-weighted).
+     Skin (broad guard), dark warm tones and warm light highlights are
+     excluded so neither hair nor face can win the vote. */
   const bins = new Float64Array(30);
   for (let i = 0; i < data.length; i += 4) {
     const c = rgbToHsl(data[i], data[i + 1], data[i + 2], _hsl);
     if (c.s < 0.12 || c.l < 0.06 || c.l > 0.97) continue;
-    if (!warm && isSkinHSL(c.h, c.s, c.l)) continue;
+    if (isSkinHSL(c.h, c.s, c.l)) continue;
+    if (isDarkWarm(c.h, c.l)) continue;
+    if (isWarmLight(c.h, c.s, c.l)) continue;
     bins[Math.min(29, (c.h / 12) | 0)] += c.s;
   }
   let dom = 0;
   for (let i = 1; i < 30; i++) if (bins[i] > bins[dom]) dom = i;
-  if (bins[dom] <= 0) return;                 // nothing garment-like
+  const hasDom = bins[dom] > 0;
   const domHue = dom * 12 + 6;
 
-  /* pass 2 — shift pixels near the dominant hue toward the target */
+  /* pass 2 — shift the garment toward the target */
   for (let i = 0; i < data.length; i += 4) {
     const c = rgbToHsl(data[i], data[i + 1], data[i + 2], _hsl);
-    if (c.s < 0.10 || c.l < 0.05) continue;
-    if (!warm && isSkinHSL(c.h, c.s, c.l)) continue;
+    if (isDarkWarm(c.h, c.l)) continue;            /* hair / shoes / shadows */
+    if (isSkinHSL(c.h, c.s, c.l)) continue;        /* face & hands stay safe */
+    if (c.s < 0.10) {
+      /* near-grey pixels (most dark suits are s≈0.05): give them
+         the target HUE with moderated saturation, keeping their own
+         lightness so folds, seams and prints survive. Warm greys are
+         left alone — they are desaturated skin highlights / sclera. */
+      if (c.l >= 0.10 && c.l <= 0.90) {
+        if (isWarm(c.h)) continue;
+        const ns = Math.min(0.6, t.s * 0.55);
+        const o = hslToRgb(tHue, ns, c.l, _rgb);
+        data[i] = o.r; data[i + 1] = o.g; data[i + 2] = o.b;
+      }
+      continue;
+    }
+    if (!hasDom) continue;
+    if (isWarmLight(c.h, c.s, c.l)) continue;      /* skin/blouse highlights */
     let dh = c.h - domHue;
     if (dh > 180) dh -= 360; else if (dh < -180) dh += 360;
     if (Math.abs(dh) > 34) continue;          // not part of the garment
@@ -277,8 +329,54 @@ function recolorGarment(data, targetHex) {
   }
 }
 
-function tintTextureAsync(modelId, tintHex, srcTex) {
-  const key = modelId + '|' + tintHex;
+/* target colour → HSL in TRUE sRGB. (THREE.Color#getHSL works in
+   the linear working space while ColorManagement is on, which
+   skewed every tint target — "deep skin" #7d4a2e came out as a
+   salmon-pink face. No THREE involved here on purpose.) */
+function srgbHsl(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
+  const v = m ? parseInt(m[1], 16) : 0;
+  const r = ((v >> 16) & 255) / 255, g = ((v >> 8) & 255) / 255, b = (v & 255) / 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+  const l = (mx + mn) / 2;
+  if (mx === mn) return { h: 0, s: 0, l };
+  const d = mx - mn;
+  const s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
+  let h;
+  if (mx === r) h = (g - b) / d + (g < b ? 6 : 0);
+  else if (mx === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  return { h: h * 60, s, l };
+}
+
+/* FIX 3 — reference-image skin tone: shift ONLY skin-hue pixels of
+   the atlas toward the detected tone, keeping each pixel's own
+   shading (shadow, blush, pores) so faces still read as real skin.
+   Runs BEFORE recolorGarment (see tintTextureAsync): the skin tone
+   is established first, and the garment pass's broadened skin guard
+   then keeps the freshly-coloured face out of the garment recolour
+   — previously the garment pass pinked the face and the skin pass
+   could no longer recognise those pixels as skin. */
+function recolorSkin(data, targetHex) {
+  const t = srgbHsl(targetHex);          /* true-sRGB HSL — see srgbHsl() */
+  const tHue = t.h;
+  for (let i = 0; i < data.length; i += 4) {
+    const c = rgbToHsl(data[i], data[i + 1], data[i + 2], _hsl);
+    if ((c.h <= 55 || c.h >= 345) && c.l < 0.30) continue;  /* brows/lashes/deep hair stay */
+    if (!isSkinHSL(c.h, c.s, c.l)) continue;
+    let dh = c.h - tHue;
+    if (dh > 180) dh -= 360; else if (dh < -180) dh += 360;
+    const nh = tHue + dh * 0.35;               /* keep natural hue variance */
+    const ns = c.s + (t.s - c.s) * 0.5;
+    const nl = c.l + (t.l - c.l) * 0.55;       /* lightness → target tone   */
+    const o = hslToRgb(nh, Math.min(1, Math.max(0, ns)),
+                       Math.min(1, Math.max(0, nl)), _rgb);
+    data[i] = o.r; data[i + 1] = o.g; data[i + 2] = o.b;
+  }
+}
+
+function tintTextureAsync(modelId, tintHex, srcTex, skinHex) {
+  const key = modelId + '|' + (tintHex || '') + '|' + (skinHex || '');
   if (tintCache.has(key)) return Promise.resolve(tintCache.get(key));
   if (tintPending.has(key)) return tintPending.get(key);
   const img = srcTex && srcTex.image;
@@ -291,7 +389,13 @@ function tintTextureAsync(modelId, tintHex, srcTex) {
       const g = c.getContext('2d', { willReadFrequently: true });
       g.drawImage(img, 0, 0);
       const id = g.getImageData(0, 0, c.width, c.height);
-      recolorGarment(id.data, tintHex);
+      /* ORDER MATTERS: skin first, garment second. The garment
+         pass's broadened skin guard then protects the face the skin
+         pass just coloured — running garment first used to paint the
+         face with the top colour, after which the skin pass no
+         longer recognised it as skin (pink face could never recover). */
+      if (skinHex) recolorSkin(id.data, skinHex);   /* reference-image skin tone */
+      if (tintHex) recolorGarment(id.data, tintHex);
       g.putImageData(id, 0, 0);
       const tex = new THREE.CanvasTexture(c);
       /* match the source exactly (glTF textures upload unflipped,
@@ -503,8 +607,9 @@ function assemble(proto, p, modelId) {
      characters sharing the model. */
   const instMats = [];
   const tintHex = p.tint || null;
-  if (tintHex) {
-    const key = modelId + '|' + tintHex;
+  const skinHex = p.skinTint || null;      /* reference-image skin tone (Fix 3) */
+  if (tintHex || skinHex) {
+    const key = modelId + '|' + (tintHex || '') + '|' + (skinHex || '');
     clone.traverse((o) => {
       if (!o.isMesh) return;
       const m = o.material;
@@ -514,7 +619,7 @@ function assemble(proto, p, modelId) {
       instMats.push(nm);
       const cached = tintCache.get(key);
       if (cached) { nm.map = cached; nm.needsUpdate = true; return; }
-      tintTextureAsync(modelId, tintHex, m.map).then((tex) => {
+      tintTextureAsync(modelId, tintHex, m.map, skinHex).then((tex) => {
         if (!tex || nm.userData.__dead) return;
         nm.map = tex;
         nm.needsUpdate = true;

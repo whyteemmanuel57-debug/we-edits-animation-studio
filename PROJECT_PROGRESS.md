@@ -831,3 +831,161 @@ pre-existing, intentional.)
 **Status: interface pass COMPLETE and verified. Phase 5 remains prepared
 and NOT started — awaiting the final go-ahead.**
 
+---
+
+# 🔧 PRE-PHASE-5 CRITICAL FIX PASS (2026-12-10) — 3 issues fixed, 10/10 QA PASS (Phase 5 still not started)
+
+Three problems reported before Phase 5: (1) characters had silently
+regressed to primitive shapes, (2) the theme switcher was hard to find,
+(3) there was no real reference-image upload. All three fixed on top of
+the existing codebase (no rebuild, no feature removed, 2D-Studio removal
+untouched), then QA'd live in the browser with canvas captures
+(`canvas.toDataURL` → `/api/dev/shot` → `public/_shots/*.jpg` — page
+screenshots were stale in the hidden window, so all visual evidence is
+real WebGL framebuffer output).
+
+## 1. 🧍 Problem 1 — characters fell back to primitive shapes (CRITICAL)
+
+### Root cause (confirmed, not guessed)
+
+- `buildCharacter()` silently called `buildPrimitiveCharacter()` whenever
+  `tryBuildGLB()` returned `null` — any load hiccup produced a
+  ball-and-capsule "human" with **no error, no badge, nothing**.
+- Only 5 of 16 GLBs were eagerly loaded; the other 11 are lazy, and the
+  viewer paths never called `ensureModels()`, so first view of e.g.
+  `businessWoman` / `judge` hit the null path → primitive.
+- The GLB files themselves were fine and in git — the regression was
+  100 % loading/fallback logic, not assets.
+
+### Fixes
+
+- **Typed `CharacterBuildError`** with the exact missing file + reason;
+  `modelLoadState` / `modelFileOf` / `modelErrorOf` / `clearModelFailure`
+  exports in `characterGLB.js`.
+- **`buildToken` async guard** — a stale in-flight build can no longer
+  paint after a newer request; `safeBuildCharacter()` wraps viewer builds.
+- **`showStageError()` overlay** (`#stageError` in `studio3d.html`): names
+  the exact file (e.g. `judge-rigged.glb`), the HTTP reason, states
+  *"paused instead of showing a fake stand-in"*, offers **Retry**, and
+  sets badge `⚠️ 3D model unavailable`. **No actor is built on failure.**
+- Primitive builder remains **only** for genuinely unsupported parameter
+  combinations and announces itself via a `__primNotice` toast — never
+  silent.
+- Lazy models are ensured on viewer paths (`ensureModels()` before build).
+- **Missing-file test PASSED:** renamed `judge-rigged.glb` → rebuild of
+  Marcus showed the error overlay naming the file + 404, no primitive
+  actor, console warning; restored file → Retry → `judge` GLB built,
+  error hidden, badge `👤 Marcus`.
+
+## 2. 🎨 Problem 2 — theme switcher not findable
+
+- Labeled **`#btnTheme` pill in the top bar** with icon + word
+  (`☀️Light` / `🌙Dark`), `aria-pressed` state, hover/focus styles.
+- `applyTheme()` updates icon, word, `aria-pressed`, `<meta theme-color>`.
+- **Whole app switches** (semantic tokens in `styles.css` +
+  `studio3d.css`; body/panels/buttons/inputs/selects/cards/modals/
+  scrollbars/toasts verified by computed style in both themes).
+- Persisted in `localStorage['we-edits-theme']` with a **pre-paint head
+  script** (no flash); **first-time visitors get Light by default** unless
+  the system prefers dark (`prefers-color-scheme`) or a stored choice
+  exists.
+
+## 3. 🖼️ Problem 3 — real reference-image uploads (character + scene)
+
+New module **`public/js/3d/refimage.js`** — 100 % local, free, canvas
+pixel analysis (no paid APIs, no network calls).
+
+### Character workflow
+
+- Clear **Generate ↔ 📷 Upload reference** segmented control
+  (`#charSrcSeg` → `#charRefPanel` → `#charRefFile`).
+- **PNG / JPG / JPEG / WebP** accepted, size-checked, thumbnail **preview
+  after upload**, **replace / remove**, multiple images per character
+  (cap 6, ~240 px JPEGs in `c.refImages[]`, `c.refIndex` selects active).
+- Analysis extracts **skin tone, top colour, hair colour/style, bottom,
+  shoes, proportions** → summary line (e.g. *"Deep skin · red top · black
+  hair · indigo trousers"*) + honest ✔/• markers for what was (not)
+  detected.
+- Matching is applied to the 3D character: `params.skin`,
+  `params.skinTint`, `params.tint`, hair, bottom, shoes, and the actor
+  model is **pinned** via `resolveModel` (`businessWoman` for the adult
+  reference look); `c.source = 'reference'` and `applyCharDesc` early-
+  returns so later Generate passes never overwrite the reference look.
+- Images are **actually processed** (the analysis reads their pixels) and
+  **saved inside the project** (`toonforge3d-v1`), so they survive
+  save/reopen.
+
+### Scene workflow
+
+- Same **Generate ↔ 📷 Upload reference** control (`#sceneSrcSeg`).
+- Uploaded photo is analysed (palette of 6 hexes, brightness → time of
+  day, scene-type match) → **recreated as 3D environment guidance**:
+  nearest environment id (`shop→park` etc.), `envTod`/`timeOfDay`,
+  `refPalette` on the scene, summary (*"Park · daylight"*).
+- **Honest limitation, stated in the UI:** the photo is never pasted into
+  the scene (no flat-image-in-scene cheat) — it guides the 3D rebuild.
+
+### Tint-quality bug found & fixed during QA
+
+The reference recolouring first produced a **pink face** on the deep-skin
+portrait. Root cause (diagnosed with atlas texture dumps): this model's
+skin is salmon (hue 8–14°) outside the old `isSkinHSL` (12–50°), so the
+face won the garment dominant-hue vote; pass 2 lacked hair/shoe
+exclusions; the grey path hit desaturated skin highlights; and garment-
+pass-first meant skin could never repair an already-pinked face. Fixes:
+`isSkinHSL` broadened to `(h≤55 || h≥340) && s 0.10–0.68 && l 0.24–0.90`,
+warm/dark-warm guards in both `recolorGarment` passes + `recolorSkin`,
+**skin pass now runs before garment**, and `srgbHsl()` (true sRGB) replaces
+THREE's linear-space HSL. Result: natural deep-brown face, correct hair,
+correct outfit colour (see `qa3_char_v28.jpg`).
+
+## 4. ✅ QA — 10/10 PASS (live browser, real captures)
+
+| # | Test | Evidence | Result |
+|---|------|----------|--------|
+| ① | Professional 3D human (no primitives) | `qa1_char_front.jpg` — `businessWoman` GLB (a **lazy** model that previously went primitive) | ✅ |
+| ② | ≥2 detailed humans interacting in a realistic scene | `qa2_twoshot.jpg`, `qa2_wide.jpg` — Elena + Marcus GLBs in shop env, no stage error | ✅ |
+| ③ | Character image upload → features actually used | `qa3_char_v28.jpg` — skin `deep`/`#7d4a2e`, tint `#ef476f`, hair black, model pinned `businessWoman`, `source:'reference'`, summary + ✔/• markers | ✅ |
+| ④ | Environment image upload → guides 3D env | `qa4_park_scene.jpg` — park photo → `shop→park`, `refImage` 4287 B, 6-hex palette, `"Park · daylight"` | ✅ |
+| ⑤ | Uploaded character consistent across scenes | `qa5_scene2_consistency.jpg` — scene 2 shows identical params (`skinTint #7d4a2e`, `tint #ef476f`, refs 1→2) | ✅ |
+| ⑥ | Light → Dark | body `rgb(244,245,251)` → `rgb(12,12,21)`, label `☀️Light`→`🌙Dark`, `aria-pressed` flips | ✅ |
+| ⑦ | Dark → Light | reverse direction verified | ✅ |
+| ⑧ | Refresh remembers theme | reload → `data-theme` + label + stored key intact (both directions) | ✅ |
+| ⑨ | Save / reopen project with images | reload at `?v=28`: Elena `source:'reference'`, **2 ref images (4015/3095 B)**, skin/tint intact, model `businessWoman` GLB built, scene1 `park`+`reference`+`refImage` 4287 B+palette+`day`, 2 scenes / 7 cast, editor renders 2 data-URL thumbnails, theme `dark` applied, **0 console errors** | ✅ |
+| ⑩ | Existing script/dialogue/voice/animation/scene intact | script + Generate/Example present; dialogue parsed per scene w/ speakers; voice plan cast (Ava/Ryan/Sonia) + bases; playback advances time & hits `/api/tts` ×3; voice-preview works; Restart/Next transport work; 2 instance rows; subtitles on | ✅ |
+
+Extra checks during QA: multi-image add + thumbnail switch-back
+(`qa6_char_img2_teal.jpg` — 2nd image `refs:2` → switching to image 1
+restores look); missing-GLB error path (see §1); theme round-trip on the
+final code.
+
+## 5. ⚠️ Honest limitations (unchanged, by design)
+
+- A photo **cannot reconstruct a 3D body/face/hair**: pose, facial
+  features and hairstyle stay the chosen actor's; age/gender are not
+  detected from the photo. The image drives **colour/look matching and
+  model pinning**, not photogrammetry.
+- Dark outfits take the target hue at their **own lightness** (a wine
+  top stays wine, not bright pink); warm-hued garments resist cool
+  tints — garment recolouring is a texture pass, not a new material.
+- `selSceneId` (editor selection) vs `curIdx` (playback position) are
+  **independently tracked by pre-existing design** — not a regression.
+- Reference analysis runs fully client-side (free-only constraint), so
+  it matches on colour/region statistics, not semantic object detection.
+- Theme: `prefers-color-scheme` is honoured only on FIRST visit; the
+  explicit toggle always wins afterwards (user choice is remembered).
+- State lives in `localStorage['toonforge3d-v1']` (~5 MB quota) —
+  reference images count against it (a project with several photos can
+  approach the cap on very old browsers).
+
+## 6. 📦 Delivery
+
+- All changed JS `node --check` clean; module cache `?v=28`; service
+  worker `we-edits-v4` (precache includes `/js/3d/refimage.js`).
+- QA captures in `public/_shots/` (qa1–qa6 + final park scene + tint
+  atlas debug dumps).
+
+**Status: all three pre-Phase-5 issues FIXED and QA-verified (10/10).
+Phase 5 remains NOT started — recommend proceeding only now that these
+pass.**
+

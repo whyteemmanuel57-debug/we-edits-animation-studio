@@ -13,7 +13,7 @@
    ============================================================ */
 import * as THREE from 'three';
 import { makeMat } from './materials.js';
-import { tryBuildGLB } from './characterGLB.js?v=25';
+import { tryBuildGLB, resolveModel, modelLoadState, modelErrorOf } from './characterGLB.js?v=28';
 
 /* ---------------- option palettes ---------------- */
 export const SKIN_TONES = [
@@ -162,15 +162,57 @@ function hashStr(str) {
 /* ============================================================
    buildCharacter — creates the whole character
    ------------------------------------------------------------
-   Phase: CINEMATIC 3D. First try the high-detail rigged GLB
-   actor (loaded by characterGLB.js); if it isn't preloaded yet
-   or the parameters ask for something unsupported, fall back
-   to the original procedural builder so nothing ever breaks.
+   Phase: CINEMATIC 3D — the high-detail rigged GLB actor.
+
+   FIX 1 (character-quality regression): this function used to
+   SILENTLY fall back to the procedural "children's drawing"
+   builder whenever the GLB actor wasn't loaded yet or failed to
+   load — that is exactly how the studio ended up full of blocky
+   stand-ins. Now:
+     • 'loading'/'idle'  → throws CharacterBuildError so the UI can
+       show a wait badge, ensureModels() the file and rebuild;
+     • 'load-failed'/'assemble-failed' → throws with the exact GLB
+       file name so the UI can show a REAL error (never a silent
+       substitute);
+     • the procedural builder runs ONLY when no GLB genuinely
+       applies (unknown model id) or the caller opts in
+       ({ primitive: true }) — and it flags itself via __primNotice.
    ============================================================ */
-export function buildCharacter(rawParams) {
-  const glb = tryBuildGLB(rawParams);
-  if (glb) return glb;
-  return buildPrimitiveCharacter(rawParams);
+export class CharacterBuildError extends Error {
+  constructor(reason, modelId, detail) {
+    super(detail || reason);
+    this.name = 'CharacterBuildError';
+    this.reason = reason;          /* 'loading' | 'load-failed' | 'assemble-failed' */
+    this.modelId = modelId || null;
+  }
+}
+
+export function buildCharacter(rawParams, opts) {
+  const p = defaultParams(rawParams);
+  const forcePrim = !!(opts && opts.primitive);
+  const id = resolveModel(p);
+  if (id && id !== 'none' && !forcePrim) {
+    const st = modelLoadState(id);
+    if (st === 'idle' || st === 'loading') {
+      throw new CharacterBuildError('loading', id, '3D model "' + id + '" is still loading');
+    }
+    if (st === 'failed') {
+      throw new CharacterBuildError('load-failed', id, modelErrorOf(id) || 'load failed');
+    }
+    if (st === 'ready') {
+      const glb = tryBuildGLB(p);
+      if (glb) return glb;
+      throw new CharacterBuildError('assemble-failed', id, 'the model failed to build');
+    }
+    /* 'unknown' — id outside the library: genuinely unsupported params */
+  }
+  const a = buildPrimitiveCharacter(p);
+  if (a) {
+    a.__primNotice = (id && id !== 'none')
+      ? 'Model "' + id + '" is not in the model library — basic builder used.'
+      : null;
+  }
+  return a;
 }
 
 /* adult primitive height in metres — used to convert animation

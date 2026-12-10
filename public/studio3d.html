@@ -22,7 +22,7 @@
   })();
 </script>
 <link rel="stylesheet" href="styles.css">
-<link rel="stylesheet" href="studio3d.css?v=25">
+<link rel="stylesheet" href="studio3d.css?v=28">
 <!-- tells the browser where to find the Three.js library (all local, no internet) -->
 <script type="importmap">
 { "imports": {
@@ -63,7 +63,7 @@
   </nav>
 
   <div class="top-actions">
-    <button id="btnTheme" class="btn ghost" title="Switch between light and dark mode" aria-label="Switch theme">🌙</button>
+    <button id="btnTheme" class="btn ghost theme-btn" title="Switch between light and dark mode" aria-label="Switch theme" aria-pressed="false"><span class="theme-ico">☀️</span><span class="theme-txt">Light</span></button>
     <button id="btnPreviewAll" class="btn ghost" title="Play the whole video from the start">▶ Preview</button>
     <!-- Phase 3 → 3.5: export aspect-ratio selector (preview = final file) -->
     <div class="ratio-pick" id="ratioPick" title="Export aspect ratio — the viewport previews the exact framing">
@@ -188,6 +188,9 @@
     <div class="stage-wrap">
       <canvas id="gl"></canvas>
       <div id="stageBadge" class="stage-badge">👤 Character Viewer</div>
+      <!-- FIX 1: visible error when a 3D model file can't load —
+           replaces the old silent primitive stand-in -->
+      <div id="stageError" class="stage-error hidden" role="alert"></div>
       <div id="subOverlay" class="sub-overlay hidden"></div>
       <div id="viewportHint" class="viewport-hint">🖱️ drag = rotate · scroll = zoom · right-drag = pan</div>
       <div id="stageEmpty" class="stage-empty hidden">
@@ -311,7 +314,7 @@
 <script src="js/splitter.js"></script>
 <script src="js/audio.js"></script>
 <!-- the 3D studio itself (ES module) -->
-<script type="module" src="js/3d/studio.js?v=25"></script>
+<script type="module" src="js/3d/studio.js?v=28"></script>
 <!-- PWA: offline shell (same service worker for both pages) -->
 <script>
   if ('serviceWorker' in navigator) {

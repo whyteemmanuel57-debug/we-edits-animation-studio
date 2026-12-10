@@ -8,26 +8,36 @@
    Keeps a single 3D viewer alive for everything (light on RAM).
    ============================================================ */
 import {
-  buildCharacter, defaultParams, PRESETS,
+  buildCharacter, defaultParams, PRESETS, CharacterBuildError,
   SKIN_TONES, HAIR_COLORS, HAIR_STYLES, EYE_COLORS, TOP_COLORS, BOTTOM_COLORS,
   SHOE_COLORS, BODY_TYPES, AGES, EXPRESSIONS
-} from './character.js?v=25';
+} from './character.js?v=28';
 import { ANIMATION_LIST, applyAnimation, blendAnimation, ONE_SHOT } from './animations.js';
-import { preloadGLBCharacters, ensureModels, MODEL_LIST, resolveModel } from './characterGLB.js?v=25';
+import {
+  preloadGLBCharacters, ensureModels, MODEL_LIST, resolveModel,
+  modelLoadState, modelFileOf, modelErrorOf, clearModelFailure
+} from './characterGLB.js?v=28';
 import { ENVIRONMENTS, ENV_BG } from './environments.js';
 import { createViewer, CAMERA_PRESETS } from './viewer.js';
-import { storyToStoryboard, buildScenesFromStoryboard, normalizeScene } from './storyboard.js?v=25';
-import { scriptToStoryboard, attachStepAudio, applyVoicePlan, renderScriptPreview, stripNamePrefix } from './phase4.js?v=25';
-import { parseScript } from './scriptParser.js?v=25';
-import { kindAudible, AUDIO_MODES, EMOTION_PROSODY, voiceFitsCategory } from './audioModes.js?v=25';
+import { storyToStoryboard, buildScenesFromStoryboard, normalizeScene } from './storyboard.js?v=28';
+import { scriptToStoryboard, attachStepAudio, applyVoicePlan, renderScriptPreview, stripNamePrefix } from './phase4.js?v=28';
+import { parseScript } from './scriptParser.js?v=28';
+import { kindAudible, AUDIO_MODES, EMOTION_PROSODY, voiceFitsCategory } from './audioModes.js?v=28';
 import {
   CHAR_CATEGORIES, categoryById, categoryModels, pickModelFor,
   VOICE_POOLS, NARRATOR_VOICES, poolEntryFor, voiceBaseFor,
   parseClothing, outfitModelFor, parseCharacterDescriptions, parseSceneDescriptions,
   ageParamFor, categoryFromAge, categoryFromText, ageFromText,
   genderFromWords, skinFromText, hairFromText, bodyFromText, personalityFromText
-} from './casting.js?v=25';
+} from './casting.js?v=28';
 import { makeProp, holdOf } from './props.js';
+/* FIX 3 — reference-image uploads: local (free, no server) analysis
+   of a user photo into character colours / scene environment */
+import {
+  REF_MAX_MB, REF_MAX_IMAGES, REF_ACCEPT, validateRefFile,
+  fileToDataURL, loadImageFromDataURL, shrinkToStore,
+  analyzeCharacterImage, analyzeSceneImage
+} from './refimage.js?v=28';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -352,14 +362,89 @@ function updateSceneProps(t) {
   });
 }
 
+/* ============================================================
+   FIX 1 — visible model loading / failure handling
+   ------------------------------------------------------------
+   buildCharacter() no longer hides problems behind a primitive
+   stand-in. While a model file is still downloading we show a
+   waiting badge and rebuild the moment it arrives; if the file is
+   missing or broken the stage shows a REAL error naming the exact
+   GLB file, with a Retry button. The procedural builder is only
+   ever reached for genuinely unsupported params (and says so).
+   ============================================================ */
+let buildToken = 0;                 /* cancels stale async rebuilds */
+const primNoticeShown = new Set();
+
+function modelLabel(id) {
+  const m = MODEL_LIST.find((x) => x.id === id);
+  if (!m) return id || 'model';
+  return String(m.label || id).replace(/^\S+\s*/, '') + ' (' + m.file + ')';
+}
+function clearStageError() {
+  const el = $('stageError');
+  if (el) { el.classList.add('hidden'); el.innerHTML = ''; delete el.dataset.model; }
+}
+function showStageError(err) {
+  const id = (err && err.modelId) || null;
+  const file = id ? modelFileOf(id) : null;
+  const el = $('stageError');
+  const why = err && err.message ? String(err.message) : 'Unknown model error';
+  if (!el) { toast('⚠️ ' + why, 'err'); return; }
+  let msg;
+  if (err && err.reason === 'load-failed') {
+    msg = 'Couldn’t load the 3D character file “' + (file || id) + '”: ' + why +
+      '. The render is paused instead of showing a fake stand-in — check your connection, then press Retry.';
+  } else if (err && err.reason === 'assemble-failed') {
+    msg = 'The 3D model “' + (file || id) + '” failed to build: ' + why + '. Press Retry to try again.';
+  } else {
+    msg = why;
+  }
+  el.innerHTML = '<div class="se-icon">⚠️</div><div class="se-msg">' + escapeHtml(msg) + '</div>' +
+    (id ? '<button class="btn small" id="btnStageRetry">🔄 Retry loading</button>' : '');
+  el.classList.remove('hidden');
+  if (id) el.dataset.model = id;
+  $('stageBadge').textContent = '⚠️ 3D model unavailable';
+  const rb = $('btnStageRetry');
+  if (rb) rb.addEventListener('click', () => {
+    clearModelFailure(id);
+    clearStageError();
+    if (tab === 'characters') showSelectedCharacter();
+    else buildSceneView(curScene() || null);
+  });
+}
+/* build one actor: null while loading (rebuilds on arrival) or on
+   a hard error (shown on stage) — never a silent stand-in */
+function safeBuildCharacter(params, onReady) {
+  try {
+    const a = buildCharacter(params);
+    if (a && a.__primNotice && !primNoticeShown.has(a.__primNotice)) {
+      primNoticeShown.add(a.__primNotice);
+      toast('⚠️ ' + a.__primNotice, 'err');
+    }
+    return a;
+  } catch (e) {
+    if (e && e.name === 'CharacterBuildError' && e.reason === 'loading') {
+      $('stageBadge').textContent = '⏳ Loading ' + modelLabel(e.modelId) + '…';
+      ensureModels([e.modelId]).then(() => { if (onReady) onReady(); });
+      return null;
+    }
+    showStageError(e);
+    return null;
+  }
+}
+
 /* ---- characters tab view ---- */
 function showSelectedCharacter() {
+  const my = ++buildToken;
+  clearStageError();
   viewer.clearActors();
   disposeSceneActors();
   if (charActor) { try { charActor.dispose(); } catch (e) {} charActor = null; }
   const c = getChar(selCharId);
   if (!c) return;
-  charActor = buildCharacter(c.params);
+  const actor = safeBuildCharacter(c.params, () => { if (my === buildToken) showSelectedCharacter(); });
+  if (!actor) return;                 /* loading badge or stage error already shown */
+  charActor = actor;
   charActor.group.position.set(0, 0, 0);
   viewer.addActor(charActor.group);
   viewer.setEnvironment('studio');
@@ -371,6 +456,8 @@ function showSelectedCharacter() {
 
 /* ---- scenes tab view ---- */
 function buildSceneView(scene) {
+  const my = ++buildToken;
+  clearStageError();
   viewer.clearActors();
   disposeSceneActors();
   if (charActor) { try { charActor.dispose(); } catch (e) {} charActor = null; }
@@ -380,14 +467,34 @@ function buildSceneView(scene) {
     $('stageBadge').textContent = '🎬 No scene selected';
     return;
   }
+  /* FIX 1: every model this scene needs must actually be loaded
+     BEFORE the actors build — previously lazy models silently
+     rendered as primitive stand-ins on this path. */
+  const failed = modelsUsedBy([scene]).filter((id) => modelLoadState(id) === 'failed');
+  if (failed.length) {
+    showStageError(new CharacterBuildError('load-failed', failed[0], modelErrorOf(failed[0]) || 'load failed'));
+    return;
+  }
+  const waiting = modelsUsedBy([scene]).filter((id) => {
+    const st = modelLoadState(id);
+    return st === 'idle' || st === 'loading';
+  });
+  if (waiting.length) {
+    $('stageBadge').textContent = '⏳ Loading ' + waiting.length +
+      '3D model' + (waiting.length === 1 ? '' : 's') + '…';
+    ensureModels(waiting).then(() => { if (my === buildToken) buildSceneView(scene); });
+    return;
+  }
   /* Phase 3: the renderer reads the scene spec (environment +
      time-of-day lighting) when present, legacy fields otherwise */
-  const tod = (scene.spec && scene.spec.environment && scene.spec.environment.timeOfDay) || 'day';
+  const tod = (scene.spec && scene.spec.environment && scene.spec.environment.timeOfDay) ||
+              scene.envTod || 'day';
   viewer.setEnvironment(scene.environment || 'studio', tod);
   (scene.chars || []).forEach((inst) => {
     const ch = getChar(inst.charId) || state.characters[0];
     if (!ch) return;
-    const actor = buildCharacter(ch.params);
+    const actor = safeBuildCharacter(ch.params, () => { if (my === buildToken) buildSceneView(scene); });
+    if (!actor) return;
     placeActor(actor, inst);
     viewer.addActor(actor.group);
     sceneActors.push({ inst, actor });
@@ -979,7 +1086,7 @@ function renderCharList() {
     return `<div class="char-card ${c.id === selCharId ? 'active' : ''}" data-id="${c.id}">
       <div class="avatar" style="background:linear-gradient(160deg, ${top} 55%, ${skin} 55%)">${emoji}</div>
       <div class="meta">
-        <strong>${escapeHtml(c.name)}</strong>
+        <strong>${escapeHtml(c.name)}${c.source === 'reference' ? ' <span class="ref-badge" title="Configured from an uploaded reference image">🖼</span>' : ''}</strong>
         <small>${age ? age.label : ''} · ${body ? body.label : ''} · ${labelOf(HAIR_STYLES, p.hairStyle)}</small>
       </div>
       <button class="del" data-del="${c.id}" title="Delete">🗑</button>
@@ -1133,6 +1240,15 @@ function renderCharEditor() {
     <div class="field"><label>Name</label>
       <input type="text" id="fCharName" value="${escapeHtml(c.name)}" maxlength="30"></div>
 
+    <!-- FIX 3: explicit Generate-vs-Upload choice for the character's LOOK -->
+    <div class="field"><label>🖼 Look source</label>
+      <div class="seg" id="charSrcSeg">
+        <button type="button" class="seg-btn ${c.source === 'reference' ? '' : 'active'}" data-src="generate">✨ Generate</button>
+        <button type="button" class="seg-btn ${c.source === 'reference' ? 'active' : ''}" data-src="reference">🖼 Upload reference</button>
+      </div>
+      <div class="ref-panel" id="charRefPanel">${charRefPanelHtml(c)}</div>
+    </div>
+
     <div class="row">
       ${selectField('fCategory', '🏷 Category', CHAR_CATEGORIES.map(k =>
         ({ id: k.id, label: k.emoji + ' ' + k.label })), catId)}
@@ -1273,6 +1389,7 @@ function renderCharEditor() {
   });
   $('btnDupChar').addEventListener('click', () => duplicateChar());
   $('btnDelChar').addEventListener('click', () => deleteChar());
+  bindCharRefUI(c);                 /* FIX 3 — reference-image uploads */
 }
 function afterCharChange() {
   showSelectedCharacter();   // rebuild the 3D model with new params
@@ -1283,6 +1400,11 @@ function duplicateChar() {
   const c = getChar(selCharId);
   if (!c) return;
   const copy = { id: uid(), name: c.name + ' copy', params: { ...c.params }, voice: c.voice || '' };
+  /* FIX 3: a duplicate keeps its reference images and analysis */
+  if (c.source) copy.source = c.source;
+  if (c.refImages) copy.refImages = c.refImages.slice();
+  if (c.refAnalysis) copy.refAnalysis = JSON.parse(JSON.stringify(c.refAnalysis));
+  if (typeof c.refIndex === 'number') copy.refIndex = c.refIndex;
   state.characters.push(copy);
   selCharId = copy.id;
   renderCharList(); renderCharEditor(); showSelectedCharacter();
@@ -1307,6 +1429,195 @@ function newChar() {
   setTab('characters');
   renderCharList(); renderCharEditor(); showSelectedCharacter();
   save(); toast('New character created ✨', 'ok');
+}
+
+/* ============================================================
+   FIX 3 · REFERENCE IMAGES — characters
+   ------------------------------------------------------------
+   Generate-vs-Upload is an explicit choice. An uploaded photo is
+   analysed LOCALLY in the browser (canvas pixels only — free, no
+   server, no paid API): skin tone, hair colour and clothing
+   colours are read and applied to the 3D actor's params (skin +
+   garment go through the atlas recolour so they are visible on
+   the GLB actor). The image itself is stored (downscaled) on the
+   character so it survives save/reload and project export.
+   Honest limits are shown in the panel — we never claim a 3D
+   reconstruction the pipeline cannot actually do.
+   ============================================================ */
+function charRefPanelHtml(c) {
+  const imgs = Array.isArray(c.refImages) ? c.refImages : [];
+  const a = c.refAnalysis || null;
+  let html = '';
+  if (!imgs.length) {
+    html += `<div class="ref-drop" id="charRefDrop">🖼️ Drop a photo here<br>
+      or <button type="button" class="link-btn" id="charRefPick">choose a file</button>
+      <input type="file" id="charRefFile" accept="${REF_ACCEPT}" hidden>
+      <div class="mini-hint">PNG · JPG · WEBP · up to ${REF_MAX_MB} MB · analysed locally — nothing is uploaded</div></div>`;
+  } else {
+    html += `<div class="ref-thumbs">${imgs.map((src, i) =>
+      `<span class="ref-thumb ${(a && a.index === i) ? 'active' : ''}" data-ref-i="${i}" title="Analyse this image">
+        <img src="${src}" alt="Reference ${i + 1}">
+        <button type="button" class="ref-x" data-ref-del="${i}" title="Remove this image">✕</button></span>`).join('')}
+      <button type="button" class="ref-add" id="charRefPick" title="Add another reference image">＋</button></div>
+      <input type="file" id="charRefFile" accept="${REF_ACCEPT}" hidden>`;
+    if (a && Array.isArray(a.applied) && a.applied.length) {
+      html += `<div class="ref-detected">${a.applied.map(x =>
+        `<span class="det ${x.applied ? 'on' : 'off'}" title="${x.applied ? 'Applied to the 3D actor' : 'Stored in the editor — the actor model keeps its own baked detail'}">${x.applied ? '✔' : '•'} ${escapeHtml(x.label)}</span>`).join('')}</div>`;
+    }
+    html += `<div class="ref-actions">
+      <button type="button" class="btn small" id="charRefReplace">🔄 Replace</button>
+      <button type="button" class="btn small ghost" id="charRefRemoveAll">🗑 Remove</button></div>`;
+  }
+  html += `<div class="ref-limit">🔎 <b>How it works:</b> the photo is analysed <b>locally in your browser</b>
+    (free — no upload, no paid API). We read its colours to match <b>skin tone &amp; clothing colour</b>
+    on the 3D actor and pin the actor model. <b>Honest limit:</b> we cannot rebuild a new 3D body, face
+    or hairstyle from a photo — pose, face and hair stay those of the chosen actor, and age/gender are
+    not detected. ${REF_MAX_IMAGES} images per character.</div>`;
+  return html;
+}
+
+function bindCharRefUI(c) {
+  const seg = $('charSrcSeg');
+  if (seg) seg.addEventListener('click', (e) => {
+    const b = e.target.closest('.seg-btn'); if (!b) return;
+    const want = b.dataset.src;
+    if (want === 'reference') {
+      if (c.source === 'reference') return;
+      c.source = 'reference';
+      renderCharEditor(); save();
+      const f = $('charRefFile');
+      if (f && !(c.refImages || []).length) f.click();   /* first click → file picker */
+      return;
+    }
+    if (c.source === 'reference') {
+      c.source = 'generate';       /* analysed colours stay applied — just editable again */
+      renderCharEditor(); save();
+      toast('Back to ✨ Generate — uploaded images stay saved on this character', 'ok');
+    }
+  });
+  const file = $('charRefFile');
+  if (file) file.addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (f) handleCharFile(c, f, 'add');
+  });
+  const drop = $('charRefDrop');
+  if (drop) {
+    drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+    drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+    drop.addEventListener('drop', (e) => {
+      e.preventDefault(); drop.classList.remove('over');
+      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) handleCharFile(c, f, 'add');
+    });
+  }
+  const panel = $('charRefPanel');
+  if (panel) panel.addEventListener('click', (e) => {
+    if (e.target.closest('#charRefPick')) { const f = $('charRefFile'); if (f) f.click(); return; }
+    if (e.target.closest('#charRefReplace')) { const f = $('charRefFile'); if (f) f.click(); return; }
+    if (e.target.closest('#charRefRemoveAll')) { removeCharRef(c); return; }
+    const del = e.target.closest('[data-ref-del]');
+    if (del) {
+      e.stopPropagation();
+      const i = +del.dataset.refDel;
+      const imgs = (c.refImages || []).slice();
+      imgs.splice(i, 1);
+      c.refImages = imgs;
+      if (!imgs.length) {
+        delete c.refAnalysis; delete c.refIndex;
+        c.source = 'generate';
+        toast('Reference removed — back to ✨ Generate mode', 'ok');
+      } else {
+        if (c.refIndex === i) c.refIndex = imgs.length - 1;
+        else if (typeof c.refIndex === 'number' && c.refIndex > i) c.refIndex--;
+        analyzeStoredCharRef(c, c.refIndex);   /* keep analysis in sync */
+      }
+      renderCharEditor(); renderCharList(); save();
+      return;
+    }
+    const th = e.target.closest('[data-ref-i]');
+    if (th) { analyzeStoredCharRef(c, +th.dataset.refI); return; }
+  });
+}
+
+async function handleCharFile(c, file, mode) {
+  const vErr = validateRefFile(file);
+  if (vErr) { toast(vErr, 'err'); return; }
+  let url, img;
+  try {
+    url = await fileToDataURL(file);
+    img = await loadImageFromDataURL(url);
+  } catch (e) {
+    toast('That file couldn’t be read as an image ✗', 'err');
+    return;
+  }
+  applyCharReference(c, img, mode || 'add');
+}
+
+/* analyse + apply. Nothing is stored or claimed unless the pixels
+   were really read and a subject was found. */
+function applyCharReference(c, img, mode, atIndex) {
+  let res = null;
+  try { res = analyzeCharacterImage(img); } catch (e) { res = null; }
+  if (!res || !res.ok) {
+    toast((res && res.why) || 'Couldn’t find a person in that image — try a clearer photo of one person ✗', 'err');
+    return;
+  }
+  const small = shrinkToStore(img);
+  let imgs = Array.isArray(c.refImages) ? c.refImages.slice() : [];
+  if (mode === 'at' && typeof atIndex === 'number' && imgs[atIndex]) {
+    imgs[atIndex] = small; c.refIndex = atIndex;
+  } else if (mode === 'replace' && imgs.length) {
+    const i = (typeof c.refIndex === 'number' && imgs[c.refIndex]) ? c.refIndex : imgs.length - 1;
+    imgs[i] = small; c.refIndex = i;
+  } else {
+    if (imgs.length >= REF_MAX_IMAGES) imgs.shift();
+    imgs.push(small); c.refIndex = imgs.length - 1;
+  }
+  c.refImages = imgs;
+
+  /* apply only what was really detected */
+  const p = c.params;
+  const applied = [];
+  if (res.skin) { p.skin = res.skin.id; p.skinTint = res.skin.hex; applied.push({ label: 'skin tone ' + res.skin.label, applied: true }); }
+  if (res.top) { p.top = res.top.id; p.tint = res.top.hex; applied.push({ label: 'top colour ' + res.top.id, applied: true }); }
+  if (res.bottom) { p.bottom = res.bottom.id; applied.push({ label: 'trousers ' + res.bottom.id, applied: false }); }
+  if (res.hair) { p.hairColor = res.hair.id; applied.push({ label: 'hair colour ' + res.hair.id + ' (actor keeps its own hairstyle)', applied: false }); }
+  if (res.shoes) { p.shoes = res.shoes.id; applied.push({ label: 'shoes ' + res.shoes.id, applied: false }); }
+  /* pin the actor model so a later category/script change can't swap the person */
+  try {
+    const mid = resolveModel(defaultParams(p));
+    if (mid && MODEL_LIST.some(m => m.id === mid)) p.model = mid;
+  } catch (e) {}
+
+  c.source = 'reference';
+  c.refAnalysis = {
+    index: c.refIndex, at: Date.now(),
+    palette: res.palette || [], applied, summary: res.summary || ''
+  };
+  renderCharEditor(); renderCharList(); showSelectedCharacter(); save();
+  toast('Reference analysed: ' + (res.summary || 'colours read') + ' → applied to the 3D actor ✓', 'ok');
+}
+
+/* re-analyse one of the stored images (thumbnail click) */
+async function analyzeStoredCharRef(c, i) {
+  const imgs = c.refImages || [];
+  if (!imgs[i]) return;
+  try {
+    const img = await loadImageFromDataURL(imgs[i]);
+    applyCharReference(c, img, 'at', i);
+  } catch (e) {
+    toast('That stored image couldn’t be re-read ✗', 'err');
+  }
+}
+
+function removeCharRef(c) {
+  delete c.refImages; delete c.refAnalysis; delete c.refIndex;
+  c.source = 'generate';
+  /* the analysed colours stay applied (and editable) — the actor
+     must keep matching what the swatches show */
+  renderCharEditor(); renderCharList(); showSelectedCharacter(); save();
+  toast('Reference image removed — colours stay editable in ✨ Generate mode', 'ok');
 }
 
 /* ============================================================
@@ -1381,13 +1692,158 @@ function deleteScene(id) {
 function duplicateScene(id) {
   const s = getScene(id);
   if (!s) return;
-  const copy = JSON.parse(JSON.stringify(s));
+  const copy = JSON.parse(JSON.stringify(s));   /* carries refImage too (Fix 3) */
   copy.id = uid();
   copy.name = s.name + ' copy';
   const i = state.scenes.findIndex(x => x.id === id);
   state.scenes.splice(i + 1, 0, copy);
   selectScene(i + 1, false);
   save(); toast('Scene duplicated ⧉', 'ok');
+}
+
+/* ============================================================
+   FIX 3 · REFERENCE IMAGES — scenes
+   ------------------------------------------------------------
+   An uploaded environment photo is analysed LOCALLY (canvas
+   pixels — free, no server): palette, brightness and the
+   green/blue/warm ratios pick the closest BUILT-IN 3D environment
+   plus time-of-day lighting. The analysis output (env id, tod,
+   palette) is written into the scene state and drives
+   buildSceneView/viewer — the photo itself is never pasted into
+   the scene as a flat image. Stored on the scene, so it survives
+   save/reload, duplication and project export.
+   ============================================================ */
+const envLabel = (id) => {
+  const e = ENVIRONMENTS.find(x => x.id === id);
+  return e ? String(e.label).replace(/^\S+\s*/, '') : (id || '');
+};
+const todLabel = (t) => ({ day: '☀️ Daylight', dawn: '🌅 Dawn', dusk: '🌇 Dusk', night: '🌙 Night' }[t] || '☀️ Daylight');
+
+function sceneRefPanelHtml(s) {
+  const has = !!s.refImage;
+  const a = s.refAnalysis || null;
+  let html = '';
+  if (!has) {
+    html += `<div class="ref-drop" id="sceneRefDrop">🖼️ Drop an environment photo here<br>
+      or <button type="button" class="link-btn" id="sceneRefPick">choose a file</button>
+      <input type="file" id="sceneRefFile" accept="${REF_ACCEPT}" hidden>
+      <div class="mini-hint">PNG · JPG · WEBP · up to ${REF_MAX_MB} MB · analysed locally — nothing is uploaded</div></div>`;
+  } else {
+    html += `<div class="ref-row">
+      <img class="ref-preview" src="${s.refImage}" alt="Environment reference">
+      <div class="ref-meta">
+        ${(Array.isArray(s.refPalette) && s.refPalette.length) ? `<div class="ref-palette">${s.refPalette.map(h => `<span style="background:${h}" title="${h}"></span>`).join('')}</div>` : ''}
+        ${a ? `<div class="ref-detected"><span class="det on">✔ ${escapeHtml(envLabel(s.environment))}</span><span class="det on">✔ ${escapeHtml(todLabel(a.timeOfDay))}</span></div>
+        <div class="mini-hint">${escapeHtml(a.summary || '')}</div>` : ''}
+        <div class="ref-actions">
+          <button type="button" class="btn small" id="sceneRefReplace">🔄 Replace</button>
+          <button type="button" class="btn small ghost" id="sceneRefReanalyse">↻ Re-analyse</button>
+          <button type="button" class="btn small ghost" id="sceneRefRemove">🗑 Remove</button>
+        </div>
+      </div></div>
+      <input type="file" id="sceneRefFile" accept="${REF_ACCEPT}" hidden>`;
+  }
+  html += `<div class="ref-limit">🔎 <b>How it works:</b> the photo is analysed <b>locally in your browser</b>
+    (free — no upload, no paid API); its colours &amp; brightness choose the closest <b>3D environment</b> and
+    time-of-day lighting, which then drive the scene. <b>Honest limit:</b> the photo is NOT reconstructed as 3D
+    geometry and is never pasted into the scene as a flat image — the set itself comes from our 3D environment
+    library, matched by colour &amp; mood.</div>`;
+  return html;
+}
+
+function bindSceneRefUI(s) {
+  const seg = $('sceneSrcSeg');
+  if (seg) seg.addEventListener('click', (e) => {
+    const b = e.target.closest('.seg-btn'); if (!b) return;
+    if (b.dataset.src === 'reference') {
+      if (s.source === 'reference') return;
+      s.source = 'reference';
+      renderSceneEditor(); save();
+      const f = $('sceneRefFile');
+      if (f && !s.refImage) f.click();
+      return;
+    }
+    if (s.source === 'reference') {
+      s.source = 'generate';       /* environment chips stay as they are */
+      renderSceneEditor(); save();
+      toast('Back to ✨ Generate — the uploaded image stays saved on this scene', 'ok');
+    }
+  });
+  const file = $('sceneRefFile');
+  if (file) file.addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (f) handleSceneFile(s, f);
+  });
+  const drop = $('sceneRefDrop');
+  if (drop) {
+    drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+    drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+    drop.addEventListener('drop', (e) => {
+      e.preventDefault(); drop.classList.remove('over');
+      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) handleSceneFile(s, f);
+    });
+  }
+  const panel = $('sceneRefPanel');
+  if (panel) panel.addEventListener('click', (e) => {
+    if (e.target.closest('#sceneRefPick') || e.target.closest('#sceneRefReplace')) {
+      const f = $('sceneRefFile'); if (f) f.click(); return;
+    }
+    if (e.target.closest('#sceneRefRemove')) { removeSceneRef(s); return; }
+    if (e.target.closest('#sceneRefReanalyse')) {
+      loadImageFromDataURL(s.refImage)
+        .then((img) => applySceneReference(s, img))
+        .catch(() => toast('The stored image couldn’t be re-read ✗', 'err'));
+    }
+  });
+}
+
+async function handleSceneFile(s, file) {
+  const vErr = validateRefFile(file);
+  if (vErr) { toast(vErr, 'err'); return; }
+  let img;
+  try {
+    const url = await fileToDataURL(file);
+    img = await loadImageFromDataURL(url);
+  } catch (e) {
+    toast('That file couldn’t be read as an image ✗', 'err');
+    return;
+  }
+  applySceneReference(s, img);
+}
+
+function applySceneReference(s, img) {
+  let res = null;
+  try { res = analyzeSceneImage(img); } catch (e) { res = null; }
+  if (!res || !res.ok) {
+    toast((res && res.why) || 'Couldn’t analyse that image ✗', 'err');
+    return;                      /* nothing stored, nothing claimed */
+  }
+  s.refImage = shrinkToStore(img);
+  s.source = 'reference';
+  s.environment = res.environment;
+  s.envTod = res.timeOfDay;                        /* legacy scenes */
+  if (s.spec) {                                     /* storyboard scenes */
+    if (!s.spec.environment) s.spec.environment = {};
+    s.spec.environment.timeOfDay = res.timeOfDay;
+  }
+  s.refPalette = res.palette || [];
+  s.refAnalysis = {
+    at: Date.now(), environment: res.environment,
+    timeOfDay: res.timeOfDay, brightness: res.brightness,
+    summary: res.summary || ''
+  };
+  renderSceneEditor(); renderSceneList(); buildSceneView(s); save();
+  toast('Environment analysed: ' + (res.summary || 'palette read') + ' → 3D environment set ✓', 'ok');
+}
+
+function removeSceneRef(s) {
+  delete s.refImage; delete s.refPalette; delete s.refAnalysis;
+  s.source = 'generate';
+  /* the chosen environment stays — the chips remain the source of truth */
+  renderSceneEditor(); save();
+  toast('Reference image removed — environment stays as chosen ✨', 'ok');
 }
 
 /* ============================================================
@@ -1436,6 +1892,15 @@ function renderSceneEditor() {
   box.innerHTML = `
     <div class="field"><label>Scene name</label>
       <input type="text" id="fSceneName" value="${escapeHtml(s.name)}" maxlength="40"></div>
+
+    <!-- FIX 3: explicit Generate-vs-Upload choice for the ENVIRONMENT -->
+    <div class="field"><label>🖼 Scene source</label>
+      <div class="seg" id="sceneSrcSeg">
+        <button type="button" class="seg-btn ${s.source === 'reference' ? '' : 'active'}" data-src="generate">✨ Generate</button>
+        <button type="button" class="seg-btn ${s.source === 'reference' ? 'active' : ''}" data-src="reference">🖼 Upload reference</button>
+      </div>
+      <div class="ref-panel" id="sceneRefPanel">${sceneRefPanelHtml(s)}</div>
+    </div>
 
     <div class="field"><label>🌍 Environment</label>
       <div class="chips" data-key="environment">${ENVIRONMENTS.map(e =>
@@ -1525,6 +1990,7 @@ function renderSceneEditor() {
   $('btnPrevScene').addEventListener('click', () => previewSelectedScene());
   $('btnDupScene').addEventListener('click', () => duplicateScene(s.id));
   $('btnDelScene').addEventListener('click', () => deleteScene(s.id));
+  bindSceneRefUI(s);                /* FIX 3 — reference-image uploads */
 }
 
 /* ============================================================
@@ -1686,20 +2152,22 @@ function bindInstanceEditor(s, inst) {
   const rebuild = () => {
     /* rebuild only the changed actor, keep everything else alive */
     const k = sceneActors.findIndex(a => a.inst === inst);
-    if (k >= 0) {
-      const old = sceneActors[k];
-      old.actor.dispose();
-      viewer.clearActors();
-      sceneActors.splice(k, 1);
-      const ch = getChar(inst.charId) || state.characters[0];
-      const actor = buildCharacter(ch.params);
-      placeActor(actor, inst);
-      viewer.addActor(actor.group);
-      sceneActors.splice(k, 0, { inst, actor });
-      /* re-add the other actors (clearActors removed them) */
-      sceneActors.forEach((a, idx) => { if (idx !== k) viewer.addActor(a.actor.group); });
-      poseActors(s, 1.15);
-    }
+    if (k < 0) { buildSceneView(s); return; }   /* actor was never built (still loading) */
+    /* FIX 1: build the replacement FIRST — a failing model must not
+       leave the scene with a missing or silent stand-in actor */
+    const ch = getChar(inst.charId) || state.characters[0];
+    const actor = safeBuildCharacter(ch.params, () => rebuild());
+    if (!actor) return;              /* loading → rebuilds on arrival; error → shown */
+    const old = sceneActors[k];
+    old.actor.dispose();
+    viewer.clearActors();
+    sceneActors.splice(k, 1);
+    placeActor(actor, inst);
+    viewer.addActor(actor.group);
+    sceneActors.splice(k, 0, { inst, actor });
+    /* re-add the other actors (clearActors removed them) */
+    sceneActors.forEach((a, idx) => { if (idx !== k) viewer.addActor(a.actor.group); });
+    poseActors(s, 1.15);
     viewer.invalidate();
   };
   const live = () => { /* cheap transform update, no rebuild */
@@ -1966,7 +2434,13 @@ function applyScriptDescriptions(scenes, charDescs) {
 function applyCharDesc(ch, fresh) {
   const old = ch.desc || null;
   const merged = mergeDesc(fresh, old);
-  ch.desc = merged;
+  ch.desc = merged;                   /* the description box always stays in sync */
+  /* FIX 3: a character configured from an UPLOADED REFERENCE IMAGE
+     keeps the look the user approved — a later script regeneration
+     must not silently swap its skin/hair/clothes/actor. The script
+     description is still stored above for display; only the 3D
+     params stay locked to the reference. */
+  if (ch.source === 'reference') return true;
   const p = ch.params;
 
   /* ---- drive the actual 3D params from the description ---- */
@@ -2567,9 +3041,17 @@ function applyTheme(t, persist) {
   document.documentElement.dataset.theme = t;
   const b = $('btnTheme');
   if (b) {
-    b.textContent = t === 'dark' ? '☀️' : '🌙';
+    /* FIX 2: the toggle is a LABELLED control (icon + word), not a
+       bare emoji — you can see at a glance what mode you're in and
+       that clicking it switches. */
+    const ico = b.querySelector('.theme-ico');
+    const txt = b.querySelector('.theme-txt');
+    if (ico) ico.textContent = t === 'dark' ? '🌙' : '☀️';
+    if (txt) txt.textContent = t === 'dark' ? 'Dark' : 'Light';
+    else b.textContent = t === 'dark' ? '🌙 Dark' : '☀️ Light';
     b.title = t === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
-    b.setAttribute('aria-label', b.title);
+    b.setAttribute('aria-label', 'Theme: ' + (t === 'dark' ? 'dark' : 'light') + '. ' + b.title);
+    b.setAttribute('aria-pressed', t === 'dark' ? 'true' : 'false');
   }
   const m = document.querySelector('meta[name="theme-color"]');
   if (m) m.content = t === 'dark' ? '#0c0c15' : '#f4f5fb';
@@ -2922,9 +3404,14 @@ function init() {
   }
 
   /* Cinematic 3D: load the high-detail GLB actors in the
-     background; until they arrive, buildCharacter falls back to
-     the primitive builder. When ready, swap the stage over. */
-  preloadGLBCharacters().then(() => {
+     background — INCLUDING every model this saved project uses
+     (Fix 1: scenes previously built primitive stand-ins forever
+     when a lazy model had never been requested on that path).
+     Until files arrive the stage shows a loading badge; a failed
+     file surfaces as a real error with Retry, never a fake. */
+  preloadGLBCharacters().then(() =>
+    ensureModels(modelsUsedBy(state.scenes))
+  ).then(() => {
     try {
       if (tab === 'characters' && charActor && !charActor.rig._glb) showSelectedCharacter();
       else if (tab === 'scenes' && sceneActors.some(a => !a.actor.rig._glb)) buildSceneView(curScene());

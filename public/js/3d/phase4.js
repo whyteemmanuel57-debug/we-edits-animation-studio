@@ -23,17 +23,17 @@
        quoted attribution), not from guesswork;
      • every character keeps one voice for the whole story.
    ============================================================ */
-import { parseScript } from './scriptParser.js?v=25';
+import { parseScript } from './scriptParser.js?v=28';
 import {
   buildStepGroups, guessExpression, guessMood, guessTimeOfDay, guessProps,
   guessAction, mapEnv, extractNames, guessCameraFor, guessMovementFor,
   SCHEMA_STORYBOARD
-} from './storyboard.js?v=25';
-import { modeFilter, kindAudible, assignVoices, estimateDuration } from './audioModes.js?v=25';
+} from './storyboard.js?v=28';
+import { modeFilter, kindAudible, assignVoices, estimateDuration } from './audioModes.js?v=28';
 /* Phase 4 completion: script-described characters & scenes */
 import {
   parseCharacterDescriptions, parseSceneDescriptions
-} from './casting.js?v=25';
+} from './casting.js?v=28';
 import { ENVIRONMENTS } from './environments.js';
 
 /* ------------------------------------------------------------

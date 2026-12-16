@@ -22,7 +22,7 @@
   })();
 </script>
 <link rel="stylesheet" href="styles.css">
-<link rel="stylesheet" href="studio3d.css?v=28">
+<link rel="stylesheet" href="studio3d.css?v=29">
 <!-- tells the browser where to find the Three.js library (all local, no internet) -->
 <script type="importmap">
 { "imports": {
@@ -94,6 +94,7 @@
         <h2><span class="step">2</span> Character Library <span id="charCount" class="pill">0</span></h2>
         <button id="btnNewChar" class="btn small" title="Create a new character">+ New</button>
       </div>
+      <div id="charFilters" class="chips char-filters" title="Filter the library by age/gender category"></div>
       <div id="charList" class="scene-list">
         <div class="empty-state">Loading characters…</div>
       </div>
@@ -133,7 +134,7 @@
         <button id="btnSceneBreak" class="btn small" type="button" title="Insert a scene marker at the cursor — scenes split here">➕ Scene</button>
         <span class="tool-hint">dialogue: <b>Name: text</b> or <b>“…” said Name</b><br>direction: <b>[walks in]</b> or <b>(smiles)</b></span>
       </div>
-      <textarea id="storyInput" placeholder="Scene 1: At home&#10;Mia woke up and waved hello to her robot friend R0-B0.&#10;&#10;Scene 2: In the park&#10;Mia met Ben on the bench. Ben said: &quot;Look at this balloon!&quot; Mia gasped in surprise, then they walked home together."></textarea>
+      <textarea id="storyInput" placeholder="Scene 1: At home&#10;Mia packed her schoolbag, then waved hello to her little brother.&#10;&#10;Scene 2: In the park&#10;Mia met Ben on the bench. Ben said: &quot;Look at this balloon!&quot; Mia gasped in surprise, then they walked home together."></textarea>
       <!-- Phase 4: how the audio of this script should be built
            (script TYPE — A–D — chosen BEFORE generation) -->
       <div class="comp-title">🎙️ Script type &amp; voices</div>
@@ -314,7 +315,7 @@
 <script src="js/splitter.js"></script>
 <script src="js/audio.js"></script>
 <!-- the 3D studio itself (ES module) -->
-<script type="module" src="js/3d/studio.js?v=28"></script>
+<script type="module" src="js/3d/studio.js?v=35"></script>
 <!-- PWA: offline shell (same service worker for both pages) -->
 <script>
   if ('serviceWorker' in navigator) {

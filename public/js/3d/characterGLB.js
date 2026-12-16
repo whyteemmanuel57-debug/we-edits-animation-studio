@@ -37,46 +37,57 @@ import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js';
 import { makeMat } from './materials.js';
 import { defaultParams, primHeight } from './character.js';
 /* casting.js is dependency-free (no THREE) — no import cycle */
-import { outfitModelFor, pickModelFor } from './casting.js?v=28';
+import { outfitModelFor, pickModelFor } from './casting.js?v=29';
+import { attachAccessories, disposeAccessories } from './accessories.js?v=38';
 
 /* ---------------- model catalogue (CC0 · grab3d.com) ----------------
-   Phase 4 completion: 16 rigged models covering all 7 character
-   categories with outfit-specific variants (all share the same
-   24-bone mixamorig-style skeleton as BONE_MAP).               */
+   Phase 5: 16 rigged models covering all NINE character categories
+   with outfit-specific variants (all share the same 24-bone
+   mixamorig-style skeleton as BONE_MAP). The robot entry is LEGACY
+   only — kept so old projects still build; it is hidden from the
+   library UI. */
 export const MODEL_LIST = [
+  /* face.dy — VERTICAL ANCHOR CALIBRATION (Phase 5, pixel-verified).
+     The face rig + head accessories ride the head bone + cfg.face
+     offset. On most GLBs the head bone sits ~one eye-to-mouth BELOW
+     the baked face, which put the prim mouth at the chin/neck and
+     the glasses across the mouth (verified against rendered sheets
+     of all 15 pooled models). dy is world metres: raised per model
+     by its eye-to-mouth distance (≈4.5% of body height). man and
+     businessman were already aligned and keep the original value. */
   { id: 'man',        label: '🧑 Man',      file: 'man.glb',
     faceTone: '#d8a57f', brow: '#33261c', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.72, ry: 0 } },
   { id: 'woman',      label: '👩 Woman',    file: 'woman.glb',
-    faceTone: '#e9bb98', brow: '#4a3226', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.70, ry: 0 } },
+    faceTone: '#e9bb98', brow: '#4a3226', face: { dx: 0.004, dy: 0.0695, dz: 0.03, s: 0.70, ry: 0 } },
   { id: 'child',      label: '🧒 Child',    file: 'child.glb',
-    faceTone: '#f0c49f', brow: '#4a3226', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.78, ry: 0 } },
+    faceTone: '#f0c49f', brow: '#4a3226', face: { dx: 0.004, dy: 0.0465, dz: 0, s: 0.78, ry: 0 } },
   { id: 'elderlyMan', label: '🧓 Senior',   file: 'elderly-man.glb',
-    faceTone: '#d2a07c', brow: '#6b6259', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.72, ry: 0 } },
+    faceTone: '#d2a07c', brow: '#6b6259', face: { dx: 0.004, dy: 0.0695, dz: 0, s: 0.72, ry: 0 } },
   { id: 'robot',      label: '🤖 Robot',    file: 'robot.glb',
     faceTone: '#9fb4c7', brow: '#4a5a6a', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.72, ry: 0 } },
   /* ---- Phase 4 completion models (lazy-loaded, see ensureModels) ---- */
   { id: 'manInTshirt',   label: '👕 T-Shirt Man',   file: 'man-in-t-shirt-rigged.glb',
-    faceTone: '#d8a57f', brow: '#33261c', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.72, ry: 0 } },
+    faceTone: '#d8a57f', brow: '#33261c', face: { dx: 0.004, dy: 0.0695, dz: 0.1, mz: -0.1, s: 0.72, ry: 0 } },
   { id: 'womanInSweater', label: '🧶 Sweater Woman', file: 'woman-in-sweater-rigged.glb',
-    faceTone: '#e9bb98', brow: '#4a3226', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.70, ry: 0 } },
+    faceTone: '#e9bb98', brow: '#4a3226', face: { dx: 0.004, dy: 0.0695, dz: 0, s: 0.70, ry: 0 } },
   { id: 'businessman',    label: '💼 Businessman',   file: 'businessman-rigged.glb',
     faceTone: '#dbab84', brow: '#33261c', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.72, ry: 0 } },
   { id: 'businessWoman',  label: '💼 Businesswoman', file: 'business-woman-rigged.glb',
-    faceTone: '#eab893', brow: '#4a3226', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.70, ry: 0 } },
+    faceTone: '#eab893', brow: '#4a3226', face: { dx: 0.004, dy: 0.0695, dz: 0.03, s: 0.70, ry: 0 } },
   { id: 'hoodieTeen',     label: '🧥 Hoodie Teen',   file: 'hoodie-teen-rigged.glb',
-    faceTone: '#ecc09b', brow: '#4a3226', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.76, ry: 0 } },
+    faceTone: '#ecc09b', brow: '#4a3226', face: { dx: 0.004, dy: 0.0615, dz: 0, s: 0.76, ry: 0 } },
   { id: 'teenCharacter',  label: '🎒 Teen Boy',      file: 'teen-character-rigged.glb',
-    faceTone: '#ecc09b', brow: '#33261c', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.76, ry: 0 } },
+    faceTone: '#ecc09b', brow: '#33261c', face: { dx: 0.004, dy: 0.0615, dz: 0, s: 0.76, ry: 0 } },
   { id: 'teenGirl',       label: '🎀 Teen Girl',     file: 'teen-girl-rigged.glb',
-    faceTone: '#f0c49f', brow: '#4a3226', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.76, ry: 0 } },
+    faceTone: '#f0c49f', brow: '#4a3226', face: { dx: 0.004, dy: 0.0615, dz: 0, s: 0.76, ry: 0 } },
   { id: 'babyCharacter',  label: '👶 Baby',          file: 'baby-character-rigged.glb',
-    faceTone: '#f6cfae', brow: '#7a6552', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.82, ry: 0 } },
+    faceTone: '#f6cfae', brow: '#7a6552', face: { dx: 0.004, dy: 0.0365, dz: 0, s: 0.82, ry: 0 } },
   { id: 'elderlyWoman',   label: '👵 Senior Woman',  file: 'elderly-woman-rigged.glb',
-    faceTone: '#e2b494', brow: '#6b6259', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.72, ry: 0 } },
+    faceTone: '#e2b494', brow: '#6b6259', face: { dx: 0.004, dy: 0.0695, dz: 0, s: 0.72, ry: 0 } },
   { id: 'fisherman',      label: '🎣 Fisherman',     file: 'fisherman-rigged.glb',
-    faceTone: '#d2a07c', brow: '#6b6259', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.72, ry: 0 } },
+    faceTone: '#d2a07c', brow: '#6b6259', face: { dx: 0.004, dy: 0.09, dz: 0.06, mz: -0.06, s: 0.72, ry: 0 } },
   { id: 'judge',          label: '⚖️ Judge',         file: 'judge-rigged.glb',
-    faceTone: '#dfae8a', brow: '#6b6259', face: { dx: 0.004, dy: -0.0085, dz: 0, s: 0.72, ry: 0 } }
+    faceTone: '#dfae8a', brow: '#6b6259', face: { dx: 0.004, dy: 0.09, dz: 0.06, mz: -0.06, s: 0.72, ry: 0 } }
 ];
 
 /* proxy joint → GLB bone (Grab3D mixamorig-style skeleton) */
@@ -132,8 +143,11 @@ export function resolveModel(p) {
 /* ---------------- preload (async, once) ----------------
    Phase 4 completion: only the ORIGINAL 5 models preload eagerly
    (~65 MB). The 11 outfit/age models (~13 MB each) load on demand
-   through ensureModels() so first paint stays 8 GB-RAM friendly. */
-const EAGER_IDS = new Set(['man', 'woman', 'child', 'elderlyMan', 'robot']);
+   through ensureModels() so first paint stays 8 GB-RAM friendly.
+   Phase 5: the robot is NOT eager any more — the library is human
+   only; legacy projects that still hold a robot character load
+   robot.glb on demand through the normal ensureModels() path. */
+const EAGER_IDS = new Set(['man', 'woman', 'child', 'elderlyMan']);
 const loading = Object.create(null);       // id → Promise<proto|null>
 const loadFailed = new Map();              // id → error message (visible, NOT silent)
 
@@ -222,13 +236,23 @@ const tintCache = new Map();        // "modelId|#hex" → THREE.CanvasTexture
 const tintPending = new Map();      // "modelId|#hex" → Promise<tex|null>
 
 /* FIX: deliberately broad. This model's skin is SALMON (hue 8–14°)
-   and desaturated in highlights — the old window (h 12–50) let the
+   and desaturated in highlights - the old window (h 12–50) let the
    FACE into the "garment" pass, which won the dominant-hue vote
    (domHue 6° instead of the navy suit's 228°) and painted the whole
    face pink. Warm hues 340–55 with skin-like saturation/lightness
-   are now treated as skin by BOTH passes. */
+   are now treated as skin by BOTH passes.
+   FIX 2 (baby model): the s <= 0.68 cap let SATURATED salmon skin
+   (blush, lips, the baby's rich cheek tone, s up to ~0.8) escape the
+   guard. Those pixels both WON the dominant-hue vote (domHue 18° =
+   skin instead of the sage romper's 84°) and were then recoloured by
+   the pass-2 shift — so a blue tint painted the face/hands/feet blue
+   while the actual garment stayed un-tinted. Saturated warm pixels
+   with skin-range lightness are skin too; guard them as well. */
 function isSkinHSL(h, s, l) {
-  return (h <= 55 || h >= 340) && s >= 0.10 && s <= 0.68 && l >= 0.24 && l <= 0.90;
+  const warm = h <= 55 || h >= 340;
+  if (!warm) return false;
+  if (s > 0.68) return l >= 0.45 && l <= 0.95;   /* saturated salmon / blush / lips */
+  return s >= 0.10 && l >= 0.24 && l <= 0.90;
 }
 
 const _hsl = { h: 0, s: 0, l: 0 };
@@ -417,6 +441,17 @@ function tintTextureAsync(modelId, tintHex, srcTex, skinHex) {
   return pr;
 }
 
+/* Phase 5 · snapshot helper: resolves when the tinted atlas for
+   this actor is in the tint cache (or immediately when there is
+   nothing to tint). Library previews must never capture the
+   untinted first frame of a costume. */
+export function awaitTint(modelId, tintHex, skinHex) {
+  const key = modelId + '|' + (tintHex || '') + '|' + (skinHex || '');
+  if (tintCache.has(key)) return Promise.resolve(tintCache.get(key));
+  if (tintPending.has(key)) return tintPending.get(key);
+  return Promise.resolve(null);
+}
+
 /* ============================================================
    build — synchronous (uses preloaded prototype)
    ============================================================ */
@@ -438,10 +473,15 @@ function assemble(proto, p, modelId) {
   const clone = skeletonClone(proto.scene);
   clone.updateMatrixWorld(true);
 
-  /* ---- capture REST world of every bone (model space) ---- */
+  /* ---- capture REST world of every bone (model space) ----
+     restM / restMinv are kept so costume accessories can be placed
+     AFTER the rig has flushed (bone matrices are no longer rest
+     by then) — see rig.attachTo. */
   const bones = new Map();          // name → bone
   const restQ = [];                 // world quaternion per bone (index = boneList idx)
   const restP = [];                 // world position per bone
+  const restM = [];                 // world MATRIX per bone (rest, pre-flush)
+  const restMinv = [];
   const boneList = [];
   clone.traverse((o) => {
     if (!o.isBone) return;
@@ -449,6 +489,8 @@ function assemble(proto, p, modelId) {
     bones.set(o.name, o);
     restQ.push(o.getWorldQuaternion(new THREE.Quaternion()));
     restP.push(o.getWorldPosition(new THREE.Vector3()));
+    restM.push(o.matrixWorld.clone());
+    restMinv.push(o.matrixWorld.clone().invert());
   });
   const idxOf = new Map(boneList.map((b, i) => [b, i]));
 
@@ -675,6 +717,30 @@ function assemble(proto, p, modelId) {
     _faceAnchor: anchor
   };
 
+  /* ============ Phase 5 · costume attachment points ============
+     _fit  — body size relative to a 1.75 m adult, so accessories
+             scale with a baby/child/teen actor instead of floating
+     attachTo — places a holder on a real bone using the REST
+             matrices captured before the rig flushed (the bone has
+             moved by now, its rest transform has not) */
+  rig._fit = Math.max(0.3, (proto.grabH || 1.75) / 1.75);
+  rig.attachTo = function attachTo(boneName, off) {
+    let b = bones.get(boneName);
+    if (!b) b = bones.get('Spine01') || bones.get('Hips');
+    if (!b) return null;
+    const i = idxOf.get(b);
+    if (i == null) return null;
+    const m = new THREE.Object3D();
+    m.name = 'attach_' + (boneName || 'bone');
+    m.quaternion.copy(restQ[i].clone().invert());      /* model-aligned frame */
+    const wpos = (off || new THREE.Vector3()).clone().add(restP[i]);
+    m.position.copy(wpos).applyMatrix4(restMinv[i]);   /* metres → bone local */
+    m.scale.setScalar(1 / worldScaleOf(restM[i]));     /* metres render at size */
+    b.add(m);
+    return m;
+  };
+  rig._extras = attachAccessories(rig, p.extras);
+
   /* ================= flush: proxies → real bones ================= */
   const worlds = boneList.map(() => new THREE.Quaternion());
   const _q1 = new THREE.Quaternion();
@@ -724,11 +790,12 @@ function assemble(proto, p, modelId) {
 
   function dispose() {
     /* GLB geometry/materials are SHARED with the prototype — do not
-       dispose them; only per-instance face rig resources and this
-       instance's tinted material CLONES (the cached tinted texture
-       itself stays alive for other instances). */
+       dispose them; only per-instance face rig resources, this
+       instance's tinted material CLONES and the procedural costume
+       accessories built for it. */
     if (outer.parent) outer.parent.remove(outer);
     instMats.forEach((m) => { m.userData.__dead = true; m.dispose(); });
+    disposeAccessories(rig._extras);
     face.dispose();
   }
 
@@ -868,6 +935,20 @@ function buildFaceRig(cfg) {
   tongue.scale.set(1, 0.6, 0.6); tongue.castShadow = false; mouthOpen.add(tongue);
   mouthOpen.scale.set(1, 0.01, 1);
   anchor.add(mouthOpen);
+
+  /* ---- per-model MOUTH DEPTH TRIM (Phase 5, pixel-verified) ----
+     A positive face.dz pushes the whole rig forward to clear a full
+     face (glasses must sit ON the baked face, not inside it). That
+     would also drag the prim mouth proud of the baked lips, where it
+     reads as a bright red blob. mz (world metres) pulls ONLY the prim
+     mouth back so it stays seated inside the lips — net depth 0 for
+     the mouth, matching models that need no dz at all. */
+  const mz = (cfg.face && cfg.face.mz) || 0;
+  if (mz) {
+    const k = mz / (cfg.face.s || 1);   // metres → prim units (1 prim unit ≈ s metres)
+    mouthLine.position.z += k;
+    mouthOpen.position.z += k;
+  }
 
   function dispose() {
     anchor.traverse((o) => { if (o.geometry) o.geometry.dispose(); });

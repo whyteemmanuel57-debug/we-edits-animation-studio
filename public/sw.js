@@ -8,7 +8,7 @@
    To release an update: bump VERSION below. Old caches are
    deleted on activate, so users pick up new files next visit.
    ============================================================ */
-const VERSION = 'we-edits-v4';
+const VERSION = 'we-edits-v7';
 const PRECACHE = [
   '/',
   '/studio3d.html',
@@ -25,6 +25,8 @@ const PRECACHE = [
   '/js/3d/phase4.js',
   '/js/3d/audioModes.js',
   '/js/3d/casting.js',
+  '/js/3d/accessories.js',
+  '/js/3d/charPreview.js',
   '/js/3d/props.js',
   '/js/3d/character.js',
   '/js/3d/characterGLB.js',

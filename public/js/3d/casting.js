@@ -4,11 +4,13 @@
    The bridge between the WRITTEN script and what you SEE and
    HEAR:
 
-     · 7 character categories, each with several CC0 rigged
+     · 9 character categories (baby → senior, split by age AND gender), each with several CC0 rigged
        3D models (Grab3D) where assets exist;
      · category-matched free neural voice pools (Microsoft Edge
        free endpoint) with age-shaped base prosody;
-     · CLOTHING parsing → outfit model + garment colour, so
+     · a per-category COSTUME CATALOG (model + garment colour +
+       accessories) plus CLOTHING parsing → outfit model + garment
+       colour, so
        "David in a navy-blue suit" renders a navy-blue suit;
      · CHARACTER DESCRIPTION extraction (name, age, category,
        appearance, skin, hair, clothing, body, personality);
@@ -24,38 +26,48 @@
    ============================================================ */
 
 /* ============================================================
-   1 · CHARACTER CATEGORIES
-   model ids must exist in characterGLB.MODEL_LIST
+   1 · CHARACTER CATEGORIES — NINE age/gender groups
+   model ids must exist in characterGLB.MODEL_LIST.
+   Categories never mix age or gender: each one owns its own
+   actor pool, voice pool and costume catalog (section 3b).
    ============================================================ */
 export const CHAR_CATEGORIES = [
-  { id: 'adultMale',   label: 'Adult male',   emoji: '🧔',
+  { id: 'baby',         label: 'Baby',         emoji: '👶',
+    age: 'child',
+    models: ['babyCharacter'],
+    desc: 'Toddlers 0–3 — romper, sleepsuit, bib' },
+  { id: 'maleChild',    label: 'Boy',          emoji: '👦',
+    age: 'child',
+    models: ['child'],
+    desc: 'Boys 3–12 — school uniform, casual, raincoat' },
+  { id: 'femaleChild',  label: 'Girl',         emoji: '👧',
+    age: 'child',
+    models: ['child'],
+    desc: 'Girls 3–12 — school uniform, casual, party dress' },
+  { id: 'maleTeen',     label: 'Teen boy',     emoji: '🎒',
+    age: 'teen',
+    models: ['teenCharacter', 'hoodieTeen'],
+    desc: 'Boys 13–19 — hoodie, uniform, sportswear, tee' },
+  { id: 'femaleTeen',   label: 'Teen girl',    emoji: '🎀',
+    age: 'teen',
+    models: ['teenGirl', 'hoodieTeen'],
+    desc: 'Girls 13–19 — hoodie, uniform, dress, sportswear' },
+  { id: 'adultMale',    label: 'Adult male',   emoji: '🧔',
     age: 'adult',
     models: ['businessman', 'man', 'manInTshirt'],
-    desc: 'Men 20–59 — suit, casual or t-shirt looks' },
-  { id: 'adultFemale', label: 'Adult female', emoji: '👩',
+    desc: 'Men 20–59 — suit, office shirt, casual, workwear' },
+  { id: 'adultFemale',  label: 'Adult female', emoji: '👩',
     age: 'adult',
     models: ['businessWoman', 'woman', 'womanInSweater'],
-    desc: 'Women 20–59 — blazer, everyday or knitwear looks' },
-  { id: 'maleChild',   label: 'Boy',          emoji: '👦',
-    age: 'child',
-    models: ['child', 'teenCharacter', 'hoodieTeen'],
-    desc: 'Boys 0–17 — raincoat kid, tee & shorts teen, hoodie teen' },
-  { id: 'femaleChild', label: 'Girl',         emoji: '👧',
-    age: 'child',
-    models: ['teenGirl', 'child'],
-    desc: 'Girls 0–17 — hoodie girl and the raincoat kid' },
-  { id: 'maleSenior',  label: 'Senior male',  emoji: '👴',
+    desc: 'Women 20–59 — suit, blouse, dress, knitwear' },
+  { id: 'maleSenior',   label: 'Senior male',  emoji: '👴',
     age: 'senior',
     models: ['elderlyMan', 'fisherman'],
-    desc: 'Men 60+ — cardigan & cap, or old fisherman' },
+    desc: 'Men 60+ — cardigan, shirt, fishing, formal' },
   { id: 'femaleSenior', label: 'Senior female', emoji: '👵',
     age: 'senior',
     models: ['elderlyWoman', 'judge'],
-    desc: 'Women 60+ — cardigan & bun, or robed judge' },
-  { id: 'baby',        label: 'Baby',         emoji: '👶',
-    age: 'child',
-    models: ['babyCharacter'],
-    desc: 'Toddlers 0–3 — knit romper, barefoot' }
+    desc: 'Women 60+ — cardigan, headscarf, blouse, robe' }
 ];
 
 export function categoryById(id) {
@@ -78,15 +90,15 @@ export function pickModelFor(categoryId, name) {
 /* age (years) → category id (gender decided by the caller/name) */
 export function categoryFromAge(age, female) {
   const a = Number(age);
-  if (!a || a < 1) return 'baby';
+  if (!a || a <= 3) return 'baby';      /* 0–3 */
   if (a <= 12) return female ? 'femaleChild' : 'maleChild';
-  if (a <= 19) return female ? 'femaleChild' : 'maleChild';
+  if (a <= 19) return female ? 'femaleTeen' : 'maleTeen';
   if (a >= 60) return female ? 'femaleSenior' : 'maleSenior';
   return female ? 'adultFemale' : 'adultMale';
 }
 export function ageParamFor(age) {
   const a = Number(age);
-  if (!a || a < 1) return 'child';      /* baby uses model scale, params stay 'child' */
+  if (!a || a <= 3) return 'child';     /* baby uses model scale, params stay 'child' */
   if (a <= 12) return 'child';
   if (a <= 19) return 'teen';
   if (a >= 60) return 'senior';
@@ -134,6 +146,21 @@ export const VOICE_POOLS = {
     P('en-GB-MaisieNeural', 0, 2, 'real child voice'),
     P('en-US-EmmaNeural', 17, 5, 'young female · Copilot'),
     P('en-GB-LibbyNeural', 15, 5, 'young female · UK')
+  ],
+  /* Phase 5: TEENS get their own pools — above a child's pitch but
+     below the adult base, so 13–19 never sounds like a toddler or a
+     grown-up. */
+  maleTeen: [
+    P('en-US-ChristopherNeural', 11, 4, 'teen male · rich'),
+    P('en-US-EricNeural', 13, 5, 'teen male · casual'),
+    P('en-GB-RyanNeural', 11, 4, 'teen male · UK'),
+    P('en-US-AndrewNeural', 9, 3, 'teen male · warm')
+  ],
+  femaleTeen: [
+    P('en-US-JennyNeural', 7, 3, 'teen female · friendly'),
+    P('en-GB-LibbyNeural', 6, 3, 'teen female · UK bright'),
+    P('en-US-AvaNeural', 5, 2, 'teen female · natural'),
+    P('en-US-EmmaNeural', 6, 2, 'teen female · Copilot')
   ],
   maleSenior: [
     P('en-US-RogerNeural', -6, -5, 'mature male'),
@@ -218,7 +245,8 @@ const EXTRA_RULES = [
   { extra: 'glasses',   re: /\b(glasses|spectacles| shades|sunglasses)\b/i },
   { extra: 'apron',     re: /\bapron\b/i },
   { extra: 'tie',       re: /\b(tie|bow tie|cravat)\b/i },
-  { extra: 'backpack',  re: /\b(backpack|rucksack)\b/i }
+  { extra: 'backpack',  re: /\b(backpack|rucksack)\b/i },
+  { extra: 'bib',       re: /\bbib\b/i }
 ];
 
 /* "a navy-blue suit and black shoes" →
@@ -264,29 +292,134 @@ export function parseClothing(text) {
   return out;
 }
 
-/* outfit + category → the rigged model that actually WEARS it */
+/* outfit + category → the rigged model that actually WEARS it.
+   Phase 5: age and gender are never mixed — a baby, a child or a
+   teen never lands on an adult actor just because of the garment. */
 export function outfitModelFor(outfit, category) {
   const c = category || '';
-  const female = c === 'adultFemale' || c === 'femaleChild' || c === 'femaleSenior';
+  const baby   = c === 'baby';
+  const female = c === 'adultFemale' || c === 'femaleChild' ||
+                 c === 'femaleSenior' || c === 'femaleTeen';
+  const teen   = c === 'maleTeen' || c === 'femaleTeen';
+  const child  = c === 'maleChild' || c === 'femaleChild';
   const senior = c === 'maleSenior' || c === 'femaleSenior';
-  const child = c === 'maleChild' || c === 'femaleChild';
+  if (baby) return 'babyCharacter';         /* one actor, many costumes */
+  const kid = (adult) => (child ? 'child'
+    : teen ? (female ? 'teenGirl' : 'teenCharacter')
+    : senior ? (female ? 'elderlyWoman' : 'elderlyMan')
+    : adult);
   switch (outfit) {
-    case 'suit':      return female ? 'businessWoman' : 'businessman';
-    case 'dress':     return female ? (senior ? 'elderlyWoman' : 'businessWoman') : null;
-    case 'robe':      return female ? 'judge' : 'judge';
-    case 'tshirt':    return 'manInTshirt';
-    case 'sweater':   return female ? 'womanInSweater' : 'man';
-    case 'cardigan':  return senior ? (female ? 'elderlyWoman' : 'elderlyMan') : (female ? 'womanInSweater' : 'man');
+    case 'suit':      return kid(female ? 'businessWoman' : 'businessman');
+    case 'dress':     return kid(female ? (senior ? 'elderlyWoman' : 'businessWoman') : null);
+    case 'robe':      return 'judge';
+    case 'tshirt':    return kid(female ? 'woman' : 'manInTshirt');
+    case 'sweater':   return kid(female ? 'womanInSweater' : 'man');
+    case 'cardigan':  return senior ? (female ? 'elderlyWoman' : 'elderlyMan')
+                                   : kid(female ? 'womanInSweater' : 'man');
     case 'hoodie':    return 'hoodieTeen';
     case 'raincoat':  return 'child';
     case 'waders':    return 'fisherman';
     case 'romper':    return 'babyCharacter';
-    case 'shirt':     return female ? 'woman' : 'man';
-    case 'coat':      return female ? 'woman' : 'man';
-    case 'uniform':   return female ? 'businessWoman' : 'businessman';
-    case 'casual':    return female ? 'woman' : 'man';
+    case 'shirt':     return kid(female ? 'woman' : 'man');
+    case 'coat':      return kid(female ? 'woman' : 'man');
+    case 'uniform':   return kid(female ? 'businessWoman' : 'businessman');
+    case 'casual':    return kid(female ? 'woman' : 'man');
     default:          return null;      /* caller falls back to the category pool */
   }
+}
+
+/* ============================================================
+   3b · COSTUME CATALOG (Phase 5 · character library redesign)
+   ------------------------------------------------------------
+   One catalog per age/gender category. A costume is three things
+   bound together so the whole look moves as one unit:
+
+     · model  — the rigged actor that actually WEARS that outfit
+                (GLB clothing is baked, so "changing clothes" is a
+                model change, exactly like the script pipeline);
+     · tint   — the garment colour (atlas recolour, skin protected);
+     · extras — procedural accessories worn over the actor
+                (glasses, cap, tie, bib, backpack …).
+
+   Starting categories, not restrictions: every entry is a preset
+   the user can recolour, extend with accessories, save and reuse.
+   ============================================================ */
+const C = (id, cat, label, outfit, model, tint, extras) =>
+  ({ id, cat, label, outfit, model, tint, extras: extras || [] });
+
+export const COSTUMES = [
+  /* ---- baby (0–3) — age-appropriate, never sexualised ---- */
+  C('baby-romper',  'baby', 'Knit romper',   'romper',  'babyCharacter', '#f2c8d8'),
+  C('baby-bib',     'baby', 'Bib & onesie',  'romper',  'babyCharacter', '#cfe3f7', ['bib']),
+  C('baby-sleep',   'baby', 'Sleepsuit',     'romper',  'babyCharacter', '#d8d0f2'),
+  C('baby-play',    'baby', 'Play clothes',  'casual',  'babyCharacter', '#cfe9d8'),
+  /* ---- boys 3–12 ---- */
+  C('kid-school',   'maleChild',   'School uniform', 'uniform',  'child', '#26365f', ['backpack']),
+  C('kid-casual',   'maleChild',   'Casual day',     'casual',   'child', '#3f7fd6'),
+  C('kid-raincoat', 'maleChild',   'Rainy-day coat', 'raincoat', 'child', '#e8c33a'),
+  C('kid-tee',      'maleChild',   'T-shirt & shorts', 'tshirt', 'child', '#59b8d6'),
+  /* ---- girls 3–12 ---- */
+  C('kidf-school',  'femaleChild', 'School uniform', 'uniform',  'child', '#26365f', ['backpack']),
+  C('kidf-casual',  'femaleChild', 'Casual day',     'casual',   'child', '#e07ba8'),
+  C('kidf-dress',   'femaleChild', 'Party dress',    'dress',    'child', '#d76fa8'),
+  C('kidf-raincoat','femaleChild', 'Rainy-day coat', 'raincoat', 'child', '#8fd0a8'),
+  /* ---- teen boys 13–19 ---- */
+  C('teen-hoodie',  'maleTeen', 'Hoodie',         'hoodie',  'hoodieTeen',   '#3b4a7a'),
+  C('teen-school',  'maleTeen', 'School uniform', 'uniform', 'teenCharacter','#26365f', ['backpack']),
+  C('teen-sport',   'maleTeen', 'Sportswear',     'casual',  'teenCharacter','#2f9e7a'),
+  C('teen-tee',     'maleTeen', 'T-shirt & jeans','tshirt',  'teenCharacter','#59a9e6'),
+  /* ---- teen girls 13–19 ---- */
+  C('teenf-hoodie', 'femaleTeen', 'Hoodie',         'hoodie',  'hoodieTeen', '#b06fb0'),
+  C('teenf-school', 'femaleTeen', 'School uniform', 'uniform', 'teenGirl',   '#26365f', ['backpack']),
+  C('teenf-dress',  'femaleTeen', 'Everyday dress', 'dress',   'teenGirl',   '#e08fb0'),
+  C('teenf-sport',  'femaleTeen', 'Sportswear',     'casual',  'teenGirl',   '#43b89a'),
+  /* ---- adult men 20–59 ---- */
+  C('am-suit',   'adultMale', 'Business suit',  'suit',   'businessman',  '#1e2f52', ['tie']),
+  C('am-office', 'adultMale', 'Office shirt',   'shirt',  'man',          '#e9edf2', ['tie']),
+  C('am-casual', 'adultMale', 'Casual wear',    'casual', 'manInTshirt',  '#4a7fd0'),
+  C('am-work',   'adultMale', 'Workwear',       'casual', 'manInTshirt',  '#7a6a4f', ['apron']),
+  /* ---- adult women 20–59 ---- */
+  C('af-suit',  'adultFemale', 'Business suit', 'suit',    'businessWoman', '#26324f'),
+  C('af-office','adultFemale', 'Office blouse', 'shirt',   'woman',         '#e9edf2'),
+  C('af-dress', 'adultFemale', 'Dress',         'dress',   'woman',         '#c05a86'),
+  C('af-knit',  'adultFemale', 'Knitwear',      'sweater', 'womanInSweater','#c98a5b'),
+  /* ---- senior men 60+ ---- */
+  C('ms-cardigan', 'maleSenior', 'Cardigan',       'cardigan', 'elderlyMan', '#6b7fa5'),
+  C('ms-fisher',   'maleSenior', 'Fishing trip',   'waders',   'fisherman',  '#5b6b4f', ['cap']),
+  C('ms-shirt',    'maleSenior', 'Shirt & trousers','shirt',   'elderlyMan', '#dcd6c4'),
+  C('ms-formal',   'maleSenior', 'Formal jacket',  'suit',     'elderlyMan', '#3a3f4a', ['tie']),
+  /* ---- senior women 60+ ---- */
+  C('fs-cardigan', 'femaleSenior', 'Cardigan',          'cardigan', 'elderlyWoman', '#a5737f'),
+  C('fs-robe',     'femaleSenior', "Judge's robe",      'robe',     'judge',        '#2c2c33'),
+  C('fs-scarf',    'femaleSenior', 'Headscarf & coat',  'coat',     'elderlyWoman', '#8f6fa5', ['headscarf']),
+  C('fs-blouse',   'femaleSenior', 'Blouse',            'shirt',    'elderlyWoman', '#e0d3e6')
+];
+
+export function costumesFor(catId) {
+  return COSTUMES.filter((c) => c.cat === catId);
+}
+export function costumeById(id) {
+  return COSTUMES.find((c) => c.id === id) || null;
+}
+
+/* the costume the SCRIPT is asking for: the parsed clothing must
+   match the costume's outfit, then colour + accessories break the
+   tie. Returns null when the script describes nothing we know —
+   the caller then keeps the character's current look. */
+export function suggestCostume(catId, clothingInfo) {
+  if (!clothingInfo || !clothingInfo.outfit) return null;
+  const pool = costumesFor(catId).filter((c) => c.outfit === clothingInfo.outfit);
+  if (!pool.length) return null;
+  const tint = (clothingInfo.color || '').toLowerCase();
+  const extras = clothingInfo.extras || [];
+  let best = null, bestScore = -1;
+  pool.forEach((c) => {
+    let s = 1;
+    if (tint && c.tint && c.tint.toLowerCase() === tint) s += 2;
+    s += extras.filter((x) => c.extras.indexOf(x) >= 0).length;
+    if (s > bestScore) { bestScore = s; best = c; }
+  });
+  return best;
 }
 
 /* ============================================================
@@ -296,7 +429,7 @@ const FEMALE_NOUNS = /\b(woman|women|lady|ladies|girl|girls|female|mother|mom|mu
 const MALE_NOUNS = /\b(man|men|gentleman|boy|boys|male|father|dad|daddy|grandfather|grandpa|grandad|husband|brother|son|actor|king|prince|wizard|fisherman)\b/i;
 const SENIOR_WORDS = /\b(elderly|senior|old|aged|grandmother|grandfather|grandma|grandpa|granny|gramps|grey-haired|gray-haired|white-haired|wrinkled)\b/i;
 const CHILD_WORDS = /\b(child|children|kid|kids|little boy|little girl|toddler|young boy|young girl)\b/i;
-const TEEN_WORDS = /\b(teen|teenager|teens|adolescent|schoolboy|schoolgirl)\b/i;
+const TEEN_WORDS = /\b(teen(?:ager|age)?s?|adolescent|schoolboy|schoolgirl)\b/i;
 const BABY_WORDS = /\b(baby|babies|infant|toddler|newborn|babe)\b/i;
 const GIRL_WORDS = /\b(girl|daughter|princess|little girl)\b/i;
 const BOY_WORDS = /\b(boy|son|prince|brother|schoolboy|little boy)\b/i;
@@ -322,10 +455,12 @@ export function categoryFromText(window, genderHint) {
   const g = genderHint || genderFromWords(w);
   if (BABY_WORDS.test(w)) return 'baby';
   if (SENIOR_WORDS.test(w)) return g === 'female' ? 'femaleSenior' : 'maleSenior';
+  /* Phase 5: teenagers finally have their own categories — a
+     "teenage boy" / "schoolgirl" is no longer read as a small child */
+  if (TEEN_WORDS.test(w)) return g === 'female' ? 'femaleTeen' : 'maleTeen';
   if (BOY_WORDS.test(w)) return 'maleChild';
   if (GIRL_WORDS.test(w)) return 'femaleChild';
   if (CHILD_WORDS.test(w)) return g === 'female' ? 'femaleChild' : 'maleChild';
-  if (TEEN_WORDS.test(w)) return g === 'female' ? 'femaleChild' : 'maleChild';
   if (/\b(woman|lady|female|mother|mom|mum|wife|sister|actress|queen)\b/i.test(w)) return 'adultFemale';
   if (/\b(man|gentleman|male|father|dad|husband|brother|actor|king)\b/i.test(w)) return 'adultMale';
   return null;

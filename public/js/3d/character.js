@@ -13,7 +13,7 @@
    ============================================================ */
 import * as THREE from 'three';
 import { makeMat } from './materials.js';
-import { tryBuildGLB, resolveModel, modelLoadState, modelErrorOf } from './characterGLB.js?v=28';
+import { tryBuildGLB, resolveModel, modelLoadState, modelErrorOf } from './characterGLB.js?v=38';
 
 /* ---------------- option palettes ---------------- */
 export const SKIN_TONES = [
@@ -23,8 +23,7 @@ export const SKIN_TONES = [
   { id: 'olive',   label: 'Olive',   hex: '#c98d5f' },
   { id: 'bronze',  label: 'Bronze',  hex: '#a96c43' },
   { id: 'deep',    label: 'Deep',    hex: '#7d4a2e' },
-  { id: 'dark',    label: 'Dark',    hex: '#5a3421' },
-  { id: 'robot',   label: '🤖 Metal', hex: '#9fb4c7' }
+  { id: 'dark',    label: 'Dark',    hex: '#5a3421' }
 ];
 
 export const HAIR_COLORS = [
@@ -100,7 +99,7 @@ export const EYE_COLORS = [
   { id: 'green', label: 'Green',  hex: '#3faa4f' },
   { id: 'gray',  label: 'Gray',   hex: '#9aa6b2' },
   { id: 'black', label: 'Black',  hex: '#26221f' },
-  { id: 'cyan',  label: '🤖 Cyan', hex: '#4dd7ff' }
+  { id: 'cyan',    label: 'Cyan',    hex: '#4dd7ff' }
 ];
 
 /* ---------------- default params ---------------- */
@@ -117,19 +116,32 @@ export function defaultParams(over = {}) {
     age: 'adult',
     eyes: 'brown',
     expression: 'happy',
-    model: 'auto'          /* GLB actor: auto | man | woman | child | elderlyMan | robot */
+    model: 'auto',         /* GLB actor: auto | man | woman | child | … (humans only) */
+    /* Phase 5 · costume system: which catalog costume is worn, the
+       garment tint it carries and the accessories attached to it */
+    category: '',          /* age/gender category id (casting.CHAR_CATEGORIES) */
+    costume: '',           /* COSTUMES id — '' = custom / not from the catalog */
+    tint: null,            /* garment colour (#hex) applied to the GLB atlas */
+    extras: []             /* accessory ids worn over the actor */
   }, over);
 }
 
-/* ---------------- presets (reusable characters) ---------------- */
+/* ---------------- presets (reusable characters) ----------------
+   Phase 5 · character library redesign: ONE human starter per
+   age/gender category (nine in total). The robot preset is gone —
+   legacy projects that still contain a robot character keep
+   building (characterGLB still knows the model), but the library
+   itself is human-only now. */
 export const PRESETS = [
-  { name: 'Luna',  params: { skin:'fair',   hairStyle:'long',     hairColor:'brown',  top:'yellow', bottom:'indigo',   shoes:'red',   body:'slim',   age:'child',  expression:'happy',   model:'child' } },
-  { name: 'Max',   params: { skin:'tan',    hairStyle:'spiky',    hairColor:'black',  top:'blue',   bottom:'khaki',    shoes:'white', body:'normal', age:'child',  expression:'neutral', model:'child' } },
-  { name: 'Ada',   params: { skin:'deep',   hairStyle:'bun',      hairColor:'black',  top:'green',  bottom:'maroon',   shoes:'black', body:'slim',   age:'adult',  expression:'happy',   model:'woman' } },
-  { name: 'Kai',   params: { skin:'olive',  hairStyle:'bob',      hairColor:'auburn', top:'purple', bottom:'denim',    shoes:'brown', body:'normal', age:'teen',   expression:'neutral', model:'woman' } },
-  { name: 'Sam',   params: { skin:'light',  hairStyle:'short',    hairColor:'gray',   top:'teal',   bottom:'brown',    shoes:'black', body:'chubby', age:'senior', expression:'happy',   model:'elderlyMan' } },
-  { name: 'Nova',  params: { skin:'bronze', hairStyle:'curly',    hairColor:'pink',   top:'orange', bottom:'black',    shoes:'blue',  body:'chubby', age:'teen',   expression:'surprised', model:'woman' } },
-  { name: 'R0-B0', params: { skin:'robot',  hairStyle:'bald',     hairColor:'none',   top:'navy',   bottom:'gray',     shoes:'black', body:'normal', age:'adult',  expression:'neutral', model:'robot' } }
+  { name: 'Milo', params: { skin:'fair',   hairStyle:'short', hairColor:'brown',  top:'pink',   bottom:'cream',   shoes:'white', body:'slim',   age:'child',  expression:'happy',   model:'babyCharacter', category:'baby' } },
+  { name: 'Max',  params: { skin:'tan',    hairStyle:'spiky', hairColor:'black',  top:'blue',   bottom:'khaki',   shoes:'white', body:'normal', age:'child',  expression:'neutral', model:'child',         category:'maleChild' } },
+  { name: 'Luna', params: { skin:'fair',   hairStyle:'long',  hairColor:'brown',  top:'yellow', bottom:'indigo',  shoes:'red',   body:'slim',   age:'child',  expression:'happy',   model:'child',         category:'femaleChild' } },
+  { name: 'Kai',  params: { skin:'olive',  hairStyle:'short', hairColor:'black',  top:'teal',   bottom:'denim',   shoes:'black', body:'normal', age:'teen',   expression:'neutral', model:'teenCharacter', category:'maleTeen' } },
+  { name: 'Nova', params: { skin:'bronze', hairStyle:'long',  hairColor:'auburn', top:'purple', bottom:'black',   shoes:'blue',  body:'slim',   age:'teen',   expression:'happy',   model:'teenGirl',      category:'femaleTeen' } },
+  { name: 'Ben',  params: { skin:'light',  hairStyle:'short', hairColor:'brown',  top:'navy',   bottom:'gray',    shoes:'black', body:'normal', age:'adult',  expression:'neutral', model:'man',           category:'adultMale' } },
+  { name: 'Ada',  params: { skin:'deep',   hairStyle:'bun',   hairColor:'black',  top:'green',  bottom:'maroon',  shoes:'black', body:'slim',   age:'adult',  expression:'happy',   model:'woman',         category:'adultFemale' } },
+  { name: 'Sam',  params: { skin:'light',  hairStyle:'short', hairColor:'gray',   top:'teal',   bottom:'brown',   shoes:'black', body:'chubby', age:'senior', expression:'happy',   model:'elderlyMan',    category:'maleSenior' } },
+  { name: 'Nana', params: { skin:'bronze', hairStyle:'bun',   hairColor:'white',  top:'pink',   bottom:'maroon',  shoes:'black', body:'slim',   age:'senior', expression:'happy',   model:'elderlyWoman',  category:'femaleSenior' } }
 ];
 
 /* ---------------- tiny helpers ---------------- */

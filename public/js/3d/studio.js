@@ -11,25 +11,31 @@ import {
   buildCharacter, defaultParams, PRESETS, CharacterBuildError,
   SKIN_TONES, HAIR_COLORS, HAIR_STYLES, EYE_COLORS, TOP_COLORS, BOTTOM_COLORS,
   SHOE_COLORS, BODY_TYPES, AGES, EXPRESSIONS
-} from './character.js?v=28';
+} from './character.js?v=29';
 import { ANIMATION_LIST, applyAnimation, blendAnimation, ONE_SHOT } from './animations.js';
 import {
   preloadGLBCharacters, ensureModels, MODEL_LIST, resolveModel,
   modelLoadState, modelFileOf, modelErrorOf, clearModelFailure
-} from './characterGLB.js?v=28';
+} from './characterGLB.js?v=39';
 import { ENVIRONMENTS, ENV_BG } from './environments.js';
 import { createViewer, CAMERA_PRESETS } from './viewer.js';
-import { storyToStoryboard, buildScenesFromStoryboard, normalizeScene } from './storyboard.js?v=28';
-import { scriptToStoryboard, attachStepAudio, applyVoicePlan, renderScriptPreview, stripNamePrefix } from './phase4.js?v=28';
-import { parseScript } from './scriptParser.js?v=28';
-import { kindAudible, AUDIO_MODES, EMOTION_PROSODY, voiceFitsCategory } from './audioModes.js?v=28';
+import { storyToStoryboard, buildScenesFromStoryboard, normalizeScene } from './storyboard.js?v=29';
+import { scriptToStoryboard, attachStepAudio, applyVoicePlan, renderScriptPreview, stripNamePrefix } from './phase4.js?v=29';
+import { parseScript } from './scriptParser.js?v=29';
+import { kindAudible, AUDIO_MODES, EMOTION_PROSODY, voiceFitsCategory } from './audioModes.js?v=29';
 import {
   CHAR_CATEGORIES, categoryById, categoryModels, pickModelFor,
   VOICE_POOLS, NARRATOR_VOICES, poolEntryFor, voiceBaseFor,
   parseClothing, outfitModelFor, parseCharacterDescriptions, parseSceneDescriptions,
   ageParamFor, categoryFromAge, categoryFromText, ageFromText,
-  genderFromWords, skinFromText, hairFromText, bodyFromText, personalityFromText
-} from './casting.js?v=28';
+  genderFromWords, skinFromText, hairFromText, bodyFromText, personalityFromText,
+  COSTUMES, costumesFor, costumeById, suggestCostume, GARMENT_COLORS
+} from './casting.js?v=29';
+/* Phase 5 · costume accessories + off-screen full-body previews */
+import { EXTRA_OPTIONS, extraLabel } from './accessories.js?v=38';
+import {
+  previewKey, snapshotCached, requestSnapshot, createLivePreview
+} from './charPreview.js?v=29';
 import { makeProp, holdOf } from './props.js';
 /* FIX 3 — reference-image uploads: local (free, no server) analysis
    of a user photo into character colours / scene environment */
@@ -37,7 +43,7 @@ import {
   REF_MAX_MB, REF_MAX_IMAGES, REF_ACCEPT, validateRefFile,
   fileToDataURL, loadImageFromDataURL, shrinkToStore,
   analyzeCharacterImage, analyzeSceneImage
-} from './refimage.js?v=28';
+} from './refimage.js?v=29';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -71,6 +77,9 @@ let state = {
     name: p.name,
     params: defaultParams(p.params)
   })),
+  /* Phase 5 · costumes the user saved from the character editor —
+     reusable on any other character of the same category */
+  costumes: [],
   scenes: [],
   music: { ...DEFAULT_MUSIC },
   subtitles: true,
@@ -131,7 +140,9 @@ function load() {
         { mode: 'combined', narratorVoice: '', rate: 0, volume: 100, cast: {}, bases: {} },
         p.audio || {});
       if (!Array.isArray(state.scenes)) state.scenes = [];
+      if (!Array.isArray(state.costumes)) state.costumes = [];
       state.scenes.forEach(normalizeScene); /* migrate Phase-2 scenes → sceneSpec v1 */
+      migrateRobots();              /* Phase 5: legacy ROBOT → human (same id) */
       if (state.story) $('storyInput').value = state.story;
       if (!state.characters.find(c => c.id === selCharId)) selCharId = state.characters[0].id;
       if (state.scenes.length) selSceneId = state.scenes[0].id;
@@ -139,6 +150,61 @@ function load() {
     }
   } catch (e) {}
   return false;
+}
+
+/* ============================================================
+   Phase 5 · R0-B0 REMOVAL — legacy robot migration
+   ------------------------------------------------------------
+   Older saves may contain a robot character (the old R0-B0
+   preset). The library is human-only now, so on load such a
+   character is converted to a HUMAN IN PLACE: the id stays the
+   same, so every scene cast, script mapping and saved voice
+   reference keeps working — nothing breaks, the robot is gone.
+   The R0-B0 name itself is replaced (with every name-keyed
+   reference moved along with it).
+   ============================================================ */
+function migrateRobots() {
+  let touched = false;
+  state.characters.forEach((ch) => {
+    const p = ch.params;
+    if (!p || (p.skin !== 'robot' && p.model !== 'robot')) return;
+    touched = true;
+    /* a plain, safe human look — the user can restyle from there */
+    p.skin = 'light';
+    p.model = 'auto';
+    p.hairStyle = 'short';
+    p.hairColor = 'brown';
+    p.top = 'navy';
+    p.bottom = 'gray';
+    p.shoes = 'black';
+    p.category = 'adultMale';
+    p.age = 'adult';
+    p.expression = p.expression || 'neutral';
+    p.costume = '';
+    p.tint = null;
+    p.extras = [];
+    p.skinTint = null;
+    if (/^r0[\s-]?b0$/i.test(String(ch.name || '').trim())) {
+      const oldName = ch.name;
+      ch.name = 'Rowan';
+      state.scenes.forEach((s) => (s.chars || []).forEach((ci) => {
+        if (ci.name === oldName) ci.name = ch.name;
+      }));
+      if (state.audio) {
+        ['cast', 'bases'].forEach((k) => {
+          const bag = state.audio[k];
+          if (bag && Object.prototype.hasOwnProperty.call(bag, oldName)) {
+            bag[ch.name] = bag[oldName];
+            delete bag[oldName];
+          }
+        });
+      }
+      if (ch.desc && ch.desc.name === oldName) ch.desc.name = ch.name;
+    }
+  });
+  if (touched) {
+    setTimeout(() => toast('Legacy robot character converted to a human — the library is human-only now', 'ok'), 400);
+  }
 }
 
 /* ============================================================
@@ -1066,32 +1132,183 @@ function updateTransport() {
 }
 
 /* ============================================================
-   LEFT — character library
+   LEFT — character library (Phase 5 · redesign)
+   ------------------------------------------------------------
+   Cards now show a REAL full-body 3D render of the actor —
+   costume, accessories and footwear included — instead of a 44 px
+   gradient square with an emoji face. Renders are produced off
+   screen by charPreview.js, one at a time and cached per look, so
+   a full library never blocks the UI. A filter row above the grid
+   narrows the library to one of the nine age/gender categories.
    ============================================================ */
+let charFilter = '';                 /* '' = every category */
+
+function renderCharFilters() {
+  const box = $('charFilters');
+  if (!box) return;
+  const counts = {};
+  state.characters.forEach((c) => {
+    const k = deriveCategory(c.params);
+    counts[k] = (counts[k] || 0) + 1;
+  });
+  const chips = [{ id: '', emoji: '👥', label: 'All', n: state.characters.length }]
+    .concat(CHAR_CATEGORIES.map((c) =>
+      ({ id: c.id, emoji: c.emoji, label: c.label, n: counts[c.id] || 0 })));
+  box.innerHTML = chips.map((c) =>
+    `<button class="chip char-filter ${charFilter === c.id ? 'active' : ''}" data-cat="${c.id}"` +
+    ` title="${escapeHtml(c.label)} — ${c.n} in the library">${c.emoji} ${escapeHtml(c.label)} <b>${c.n}</b></button>`).join('');
+}
+
+function charShotHtml(c) {
+  const key = previewKey(c.params);
+  const url = snapshotCached(c.params);
+  if (url) {
+    return `<div class="char-shot" data-key="${escapeHtml(key)}">` +
+      `<img src="${url}" alt="Full-body 3D preview of ${escapeHtml(c.name)}"></div>`;
+  }
+  return `<div class="char-shot pending" data-key="${escapeHtml(key)}">` +
+    `<span class="shot-spin" aria-hidden="true"></span><small>rendering 3D…</small></div>`;
+}
+
+function charCardHtml(c) {
+  const p = c.params;
+  const cat = categoryById(deriveCategory(p));
+  const costume = p.costume ? costumeById(p.costume) : null;
+  const bits = [];
+  if (cat) bits.push(cat.emoji + ' ' + cat.label);
+  if (costume) bits.push(costume.label);
+  else if (p.outfit) bits.push(String(p.outfit).charAt(0).toUpperCase() + String(p.outfit).slice(1));
+  if (Array.isArray(p.extras) && p.extras.length) {
+    bits.push(p.extras.map(extraLabel).join(' '));
+  }
+  return `<div class="char-card ${c.id === selCharId ? 'active' : ''}" data-id="${c.id}">` +
+    charShotHtml(c) +
+    `<div class="meta">` +
+      `<strong>${escapeHtml(c.name)}${c.source === 'reference' ? ' <span class="ref-badge" title="Configured from an uploaded reference image">🖼</span>' : ''}</strong>` +
+      `<small>${bits.map(escapeHtml).join(' · ')}</small>` +
+      `<div class="card-actions">` +
+        `<button class="qa" data-zoom="${c.id}" title="Enlarge and rotate the 3D preview">🔍</button>` +
+        `<button class="qa" data-dup="${c.id}" title="Duplicate this character">⧉</button>` +
+        `<button class="qa" data-del="${c.id}" title="Delete">🗑</button>` +
+      `</div>` +
+    `</div></div>`;
+}
+
+/* drop a finished render into every card that is waiting on it */
+function paintShot(key, url, error) {
+  document.querySelectorAll('#charList .char-shot').forEach((n) => {
+    if (n.dataset.key !== key) return;
+    n.classList.remove('pending');
+    if (url) {
+      n.innerHTML = `<img src="${url}" alt="Full-body 3D preview">`;
+    } else {
+      n.classList.add('failed');
+      n.innerHTML = `<span class="shot-err">⚠️<small>${escapeHtml(error || 'preview unavailable')}</small></span>`;
+    }
+  });
+}
+
+/* ask the off-screen renderer for every look we don't have yet */
+function mountShots(chars) {
+  (chars || []).forEach((c) => {
+    if (snapshotCached(c.params)) return;
+    requestSnapshot(c.params).then((res) => {
+      if (res.url) paintShot(res.key, res.url);
+      else paintShot(res.key, null, res.error);
+    });
+  });
+}
+
 function renderCharList() {
   const list = $('charList');
   $('charCount').textContent = state.characters.length;
+  renderCharFilters();
   if (!state.characters.length) {
     list.innerHTML = '<div class="empty-state">No characters yet — press <strong>+ New</strong>.</div>';
     return;
   }
-  list.innerHTML = state.characters.map((c) => {
-    const p = c.params;
-    const skin = hexOf(SKIN_TONES, p.skin, '#f6c39a');
-    const top = hexOf(TOP_COLORS, p.top, '#3a86ff');
-    const age = AGES.find(a => a.id === p.age);
-    const body = BODY_TYPES.find(b => b.id === p.body);
-    const emoji = p.skin === 'robot' ? '🤖'
-      : p.age === 'child' ? '🧒' : p.age === 'teen' ? '🧑' : p.age === 'senior' ? '🧓' : '👤';
-    return `<div class="char-card ${c.id === selCharId ? 'active' : ''}" data-id="${c.id}">
-      <div class="avatar" style="background:linear-gradient(160deg, ${top} 55%, ${skin} 55%)">${emoji}</div>
-      <div class="meta">
-        <strong>${escapeHtml(c.name)}${c.source === 'reference' ? ' <span class="ref-badge" title="Configured from an uploaded reference image">🖼</span>' : ''}</strong>
-        <small>${age ? age.label : ''} · ${body ? body.label : ''} · ${labelOf(HAIR_STYLES, p.hairStyle)}</small>
-      </div>
-      <button class="del" data-del="${c.id}" title="Delete">🗑</button>
-    </div>`;
-  }).join('');
+  const chars = charFilter
+    ? state.characters.filter((c) => deriveCategory(c.params) === charFilter)
+    : state.characters.slice();
+  if (!chars.length) {
+    list.innerHTML = '<div class="empty-state">No characters in this category yet.<br>' +
+      'Press <strong>+ New</strong> or clear the filter.</div>';
+    return;
+  }
+  list.innerHTML = '<div class="char-grid">' + chars.map(charCardHtml).join('') + '</div>';
+  mountShots(chars);
+}
+
+/* ============================================================
+   Phase 5 · ENLARGE modal — a live 3D view of the character.
+   Drag to rotate, wheel to zoom, or jump to an angle preset.
+   It renders through the same off-screen stage as the card shots,
+   so what you spin here is exactly what the library shows.
+   ============================================================ */
+let zoomModal = null;
+
+function openCharZoom(charId) {
+  const c = getChar(charId);
+  if (!c) return;
+  if (!zoomModal) {
+    const wrap = document.createElement('div');
+    wrap.id = 'charZoom';
+    wrap.className = 'modal-back';
+    wrap.innerHTML = `
+      <div class="zoom-card" role="dialog" aria-modal="true" aria-label="3D character preview">
+        <div class="zoom-head">
+          <strong id="zoomName">Character</strong>
+          <small id="zoomMeta"></small>
+          <button class="qa" id="zoomClose" title="Close">✕</button>
+        </div>
+        <div class="zoom-stage">
+          <canvas id="zoomCanvas"></canvas>
+          <div class="zoom-hint">drag to rotate · scroll to zoom</div>
+        </div>
+        <div class="zoom-angles">
+          <button class="chip" data-yaw="0">👤 Front</button>
+          <button class="chip" data-yaw="0.62">¾ View</button>
+          <button class="chip" data-yaw="1.57">➡️ Side</button>
+          <button class="chip" data-yaw="3.14">🔙 Back</button>
+        </div>
+      </div>`;
+    document.body.appendChild(wrap);
+    zoomModal = {
+      wrap,
+      live: null,
+      onAngles: (e) => {
+        const b = e.target.closest('[data-yaw]');
+        if (b && zoomModal && zoomModal.live) zoomModal.live.setYaw(parseFloat(b.dataset.yaw));
+      },
+      onClose: () => closeCharZoom()
+    };
+    wrap.addEventListener('click', zoomModal.onAngles);
+    wrap.querySelector('#zoomClose').addEventListener('click', zoomModal.onClose);
+    wrap.addEventListener('click', (e) => { if (e.target === wrap) closeCharZoom(); });
+    document.addEventListener('keydown', zoomModal.onKey = (e) => {
+      if (e.key === 'Escape') closeCharZoom();
+    });
+  }
+  const card = zoomModal.wrap;
+  card.querySelector('#zoomName').textContent = c.name;
+  const cat = categoryById(deriveCategory(c.params));
+  const ct = c.params.costume ? costumeById(c.params.costume) : null;
+  card.querySelector('#zoomMeta').textContent =
+    [cat ? cat.emoji + ' ' + cat.label : '', ct ? ct.label : '']
+      .filter(Boolean).join(' · ');
+  card.classList.add('open');
+  const canvas = card.querySelector('#zoomCanvas');
+  if (zoomModal.live) zoomModal.live.dispose();
+  zoomModal.live = createLivePreview(canvas, c.params);
+}
+
+function closeCharZoom() {
+  if (!zoomModal) return;
+  zoomModal.wrap.classList.remove('open');
+  if (zoomModal.live) { zoomModal.live.dispose(); zoomModal.live = null; }
+  document.removeEventListener('keydown', zoomModal.onKey);
+  zoomModal.wrap.remove();
+  zoomModal = null;
 }
 const labelOf = (list, id) => { const m = list.find(x => x.id === id); return m ? m.label : id; };
 function escapeHtml(s) {
@@ -1119,9 +1336,11 @@ function selectField(id, label, options, cur) {
 const FEMALE_MODELS = new Set(['woman', 'businessWoman', 'womanInSweater',
   'teenGirl', 'elderlyWoman', 'judge']);
 /* gender-neutral actors — hair is the only weak hint we have */
-const NEUTRAL_MODELS = new Set(['child', 'teenCharacter']);
+const NEUTRAL_MODELS = new Set(['child', 'teenCharacter', 'hoodieTeen']);
 /* the character's category (script-set wins, else derived from the
-   actor model + age) — drives the model pool AND the voice pool */
+   actor model + age) — drives the model pool AND the voice pool.
+   Phase 5: TEENS are their own category, so 13–19 gets the teen
+   model pool and the teen voice pool instead of the child ones. */
 function deriveCategory(p) {
   if (p.category) return p.category;
   if (p.model === 'babyCharacter') return 'baby';
@@ -1129,10 +1348,16 @@ function deriveCategory(p) {
     (NEUTRAL_MODELS.has(p.model) &&
      ['long', 'ponytail'].indexOf(p.hairStyle) >= 0);
   switch (p.age) {
-    case 'child': case 'teen': return fem ? 'femaleChild' : 'maleChild';
+    case 'child':  return fem ? 'femaleChild' : 'maleChild';
+    case 'teen':   return fem ? 'femaleTeen' : 'maleTeen';
     case 'senior': return fem ? 'femaleSenior' : 'maleSenior';
     default:       return fem ? 'adultFemale' : 'adultMale';
   }
+}
+/* the age band a category implies (keeps MODEL_AGE_SCALE honest) */
+function ageForCategory(catId) {
+  const c = categoryById(catId);
+  return c && c.age ? c.age : null;
 }
 function voiceTagFor(catId, voiceId) {
   if (voiceId) {
@@ -1227,6 +1452,95 @@ function charDescHtml(c, p, catId) {
     <div class="mini-hint">Parsed from your script — edits here stick across regenerations unless the script itself changes them.</div>`;
 }
 
+/* ============================================================
+   Phase 5 · COSTUME UI — per-category catalog, garment colour,
+   accessories, the script's own suggestion and saved looks
+   ============================================================ */
+function tintSwatchList() {
+  const seen = {};
+  const out = [
+    { id: '', hex: 'repeating-conic-gradient(#7d7d93 0 25%, #9a9ab2 0 50%) 0 0/11px 11px',
+      label: 'Original colours baked into the outfit' }
+  ];
+  Object.keys(GARMENT_COLORS).forEach((name) => {
+    const hex = GARMENT_COLORS[name];
+    const k = String(hex).toLowerCase();
+    if (seen[k]) return;
+    seen[k] = 1;
+    out.push({ id: k, hex, label: name });
+  });
+  return out;
+}
+
+/* the costume the SCRIPT is asking for (null when it says nothing
+   we know, or when that costume is already worn) */
+function suggestionFor(c, p, catId) {
+  const d = c.desc;
+  if (!d) return null;
+  const info = d.clothingInfo || (d.clothing ? parseClothing(d.clothing) : null);
+  if (!info || !info.outfit) return null;
+  const ct = suggestCostume(catId, info);
+  if (!ct || ct.id === p.costume) return null;
+  return { ct, info };
+}
+
+function costumeSectionHtml(c, p, catId) {
+  const list = costumesFor(catId);
+  const cur = p.costume || '';
+  const chips = [{ id: '', label: '✨ Custom' }]
+    .concat(list.map((x) => ({ id: x.id, label: x.label })));
+  const sug = suggestionFor(c, p, catId);
+  const saved = (state.costumes || []).filter((s) => s.cat === catId);
+  const extras = Array.isArray(p.extras) ? p.extras : [];
+  let html = `
+    <div class="field"><label>👗 Costume <span class="mini-tag">${escapeHtml((categoryById(catId) || {}).label || catId)}</span></label>
+      <div class="chips" id="costumeChips">${chips.map((x) =>
+        `<button class="chip ${x.id === cur ? 'active' : ''}" data-costume="${x.id}">${escapeHtml(x.label)}</button>`).join('')}</div>
+      <div class="mini-hint">Costumes belong to the category — a baby never lands on an adult suit. Pick one, then recolour it or add accessories below.</div>
+    </div>
+    <div class="field"><label>🎨 Garment colour</label>
+      ${swatches(tintSwatchList(), 'tint', p.tint || '')}
+      <div class="mini-hint">${p.tint ? 'Custom colour — saved with this character.' : 'Original colours baked into the outfit.'}</div>
+    </div>
+    <div class="field"><label>🎭 Accessories</label>
+      <div class="chips" id="extraChips">${EXTRA_OPTIONS.map((x) =>
+        `<button class="chip ${extras.indexOf(x.id) >= 0 ? 'active' : ''}" data-extra="${x.id}">${x.emoji} ${x.label}</button>`).join('')}</div>
+      <div class="mini-hint">Real 3D pieces attached to the actor — they move with the body in every scene.</div>
+    </div>`;
+  if (sug) {
+    html += `<div class="costume-suggest" id="costumeSuggest">
+      <span>✨ Your script suggests <b>${escapeHtml(sug.ct.label)}</b></span>
+      <em>“${escapeHtml(c.desc.clothing || '')}”</em>
+      <button class="btn small" id="btnApplySuggest" type="button">Apply</button></div>`;
+  }
+  html += `<div class="field"><label>💾 Saved costumes</label>
+      <div class="row">
+        <select id="fSavedCostume"><option value="">— choose a saved costume —</option>${saved.map((s) =>
+          `<option value="${s.id}">${escapeHtml(s.name)}</option>`).join('')}</select>
+        <button class="btn small" id="btnApplySaved" type="button"${saved.length ? '' : ' disabled'}>Apply</button>
+      </div>
+      <div class="row" style="margin-top:7px">
+        <button class="btn small ghost" id="btnSaveCostume" type="button">💾 Save current look</button>
+        <button class="btn small ghost" id="btnDelSaved" type="button"${saved.length ? '' : ' disabled'}>🗑 Remove saved</button>
+      </div>
+      <div class="mini-hint">Saved costumes apply to any character of this category — the same clothes on that character's own body, hair and voice.</div>
+    </div>`;
+  return html;
+}
+
+/* apply a catalog costume to the params (model + tint + extras) */
+function applyCostumeToParams(p, ct, catId) {
+  if (!ct) { p.costume = ''; return; }
+  p.costume = ct.id;
+  p.model = ct.model;
+  p.outfit = ct.outfit;
+  p.tint = ct.tint || null;
+  p.extras = (ct.extras || []).slice();
+  if (ct.cat) p.category = ct.cat;
+  const age = ageForCategory(ct.cat);
+  if (age) p.age = age;
+}
+
 function renderCharEditor() {
   const box = $('charEditor');
   const c = getChar(selCharId);
@@ -1236,6 +1550,12 @@ function renderCharEditor() {
   }
   const p = c.params;
   const catId = deriveCategory(p);
+  /* Phase 5: the robot is no longer offered — only legacy characters
+     that already wear it keep the entry visible (so the select can
+     still show their current value honestly) */
+  const actorOpts = [{ id: 'auto', label: '✨ Auto' }].concat(MODEL_LIST
+    .filter((m) => m.id !== 'robot' || p.model === 'robot')
+    .map((m) => ({ id: m.id, label: m.label })));
   box.innerHTML = `
     <div class="field"><label>Name</label>
       <input type="text" id="fCharName" value="${escapeHtml(c.name)}" maxlength="30"></div>
@@ -1253,6 +1573,10 @@ function renderCharEditor() {
       ${selectField('fCategory', '🏷 Category', CHAR_CATEGORIES.map(k =>
         ({ id: k.id, label: k.emoji + ' ' + k.label })), catId)}
     </div>
+
+    <!-- Phase 5 · costume system (per category) -->
+    ${costumeSectionHtml(c, p, catId)}
+
     <div class="field"><label>🗣 Voice <span class="voice-tag">${escapeHtml(
       voiceTagFor(catId, c.voice))}</span></label>
       <div class="voice-row">
@@ -1272,7 +1596,7 @@ function renderCharEditor() {
     <div class="field"><label>👟 Shoes</label>${swatches(SHOE_COLORS, 'shoes', p.shoes)}</div>
 
     <div class="row">
-      ${selectField('fModel', '🎬 Actor', [{ id: 'auto', label: '✨ Auto' }, ...MODEL_LIST], p.model || 'auto')}
+      ${selectField('fModel', '🎬 Actor', actorOpts, p.model || 'auto')}
       ${selectField('fBody', 'Body type', BODY_TYPES, p.body)}
       ${selectField('fAge', 'Age', AGES, p.age)}
     </div>
@@ -1303,9 +1627,98 @@ function renderCharEditor() {
     save();
   });
   $('fCategory').addEventListener('change', (e) => {
-    p.category = e.target.value;
+    const cat = e.target.value;
+    p.category = cat;
+    /* the new category owns its own actor pool and costumes — an
+       actor or a costume never crosses an age/gender boundary */
+    if (p.model && p.model !== 'auto' && categoryModels(cat).indexOf(p.model) < 0) {
+      p.model = 'auto';
+    }
+    if (p.costume) {
+      const ct = costumeById(p.costume);
+      if (!ct || ct.cat !== cat) p.costume = '';
+    }
+    const age = ageForCategory(cat);
+    if (age) p.age = age;
     renderCharEditor();      /* rebuild — the voice pool follows the category */
     afterCharChange();
+  });
+  /* ---- Phase 5 · costume / colour / accessories ---- */
+  const cChips = $('costumeChips');
+  if (cChips) cChips.addEventListener('click', (e) => {
+    const b = e.target.closest('.chip');
+    if (!b) return;
+    applyCostumeToParams(p, b.dataset.costume ? costumeById(b.dataset.costume) : null, catId);
+    /* the user chose this look — the script won't override it until
+       the script itself changes its clothing line */
+    if (c.desc) { c.desc.user = c.desc.user || {}; c.desc.user.costume = true; }
+    renderCharEditor();
+    afterCharChange();
+    toast(b.dataset.costume ? 'Costume applied 👗' : 'Custom look — no catalog costume', 'ok');
+  });
+  const exChips = $('extraChips');
+  if (exChips) exChips.addEventListener('click', (e) => {
+    const b = e.target.closest('.chip');
+    if (!b) return;
+    const id = b.dataset.extra;
+    const cur = Array.isArray(p.extras) ? p.extras.slice() : [];
+    const at = cur.indexOf(id);
+    if (at >= 0) cur.splice(at, 1); else cur.push(id);
+    p.extras = cur;
+    if (c.desc) { c.desc.user = c.desc.user || {}; c.desc.user.costume = true; }
+    renderCharEditor();
+    afterCharChange();
+  });
+  const sugBtn = $('btnApplySuggest');
+  if (sugBtn) sugBtn.addEventListener('click', () => {
+    const sug = suggestionFor(c, p, catId);
+    if (!sug) return;
+    applyCostumeToParams(p, sug.ct, catId);
+    const info = sug.info;
+    if (info.colorWord && TOP_COLORS.some((t) => t.id === info.colorWord)) p.top = info.colorWord;
+    if (info.shoesWord && SHOE_COLORS.some((t) => t.id === info.shoesWord)) p.shoes = info.shoesWord;
+    renderCharEditor();
+    afterCharChange();
+    toast('Script costume applied: ' + sug.ct.label, 'ok');
+  });
+  const saveBtn = $('btnSaveCostume');
+  if (saveBtn) saveBtn.addEventListener('click', () => {
+    const def = (costumeById(p.costume) || {}).label || (p.outfit || 'custom');
+    const name = window.prompt('Name this costume', def + ' · ' + ((categoryById(catId) || {}).label || ''));
+    if (!name) return;
+    state.costumes = state.costumes || [];
+    state.costumes.push({
+      id: uid(), name: name.trim().slice(0, 40), cat: catId,
+      params: {
+        costume: p.costume || '', model: p.model || 'auto',
+        outfit: p.outfit || null, tint: p.tint || null,
+        extras: (p.extras || []).slice(), category: catId
+      }
+    });
+    renderCharEditor();
+    save();
+    toast('Costume saved 💾 — apply it to any ' + ((categoryById(catId) || {}).label || '') + ' character', 'ok');
+  });
+  const applySaved = $('btnApplySaved');
+  if (applySaved) applySaved.addEventListener('click', () => {
+    const sel = $('fSavedCostume');
+    const rec = sel && (state.costumes || []).find((s) => s.id === sel.value);
+    if (!rec) { toast('Choose a saved costume first', 'err'); return; }
+    Object.assign(p, rec.params);
+    p.extras = (rec.params.extras || []).slice();
+    renderCharEditor();
+    afterCharChange();
+    toast('Saved costume applied: ' + rec.name, 'ok');
+  });
+  const delSaved = $('btnDelSaved');
+  if (delSaved) delSaved.addEventListener('click', () => {
+    const sel = $('fSavedCostume');
+    const rec = sel && (state.costumes || []).find((s) => s.id === sel.value);
+    if (!rec) { toast('Choose a saved costume first', 'err'); return; }
+    state.costumes = state.costumes.filter((s) => s.id !== rec.id);
+    renderCharEditor();
+    save();
+    toast('Saved costume removed', 'ok');
   });
   $('fCharVoice').addEventListener('change', (e) => {
     c.voice = e.target.value || '';
@@ -1319,13 +1732,18 @@ function renderCharEditor() {
     const v = e.target.value.trim();
     const d = ensureDesc(c, p, catId);
     d.clothing = v;
-    d.user = d.user || {}; d.user.clothing = true;
+    d.user = d.user || {}; d.user.clothing = true; d.user.costume = true;
     d.clothingInfo = parseClothing(v);
     const info = d.clothingInfo;
     if (info.outfit) {
-      p.outfit = info.outfit;
-      p.tint = info.color || null;
-      p.model = 'auto';                    /* the outfit decides the actor */
+      /* the same catalog match the script pipeline uses */
+      const sug = suggestCostume(catId, info);
+      if (sug) applyCostumeToParams(p, sug, catId);
+      else {
+        p.outfit = info.outfit;
+        p.tint = info.color || null;
+        p.model = 'auto';                    /* the outfit decides the actor */
+      }
       if (info.colorWord && TOP_COLORS.some(t => t.id === info.colorWord)) p.top = info.colorWord;
       if (info.shoesWord && SHOE_COLORS.some(t => t.id === info.shoesWord)) p.shoes = info.shoesWord;
     }
@@ -1362,11 +1780,17 @@ function renderCharEditor() {
       if (!b) return;
       sw.querySelectorAll('.swatch').forEach(x => x.classList.remove('active'));
       b.classList.add('active');
-      p[sw.dataset.key] = b.dataset.v;
+      p[sw.dataset.key] = b.dataset.v || null;
+      /* a garment colour the user chose is part of the costume —
+         the script won't repaint it until the script's own
+         clothing line changes */
+      if (sw.dataset.key === 'tint' && c.desc) {
+        c.desc.user = c.desc.user || {}; c.desc.user.costume = true;
+      }
       afterCharChange();
     });
   });
-  box.querySelectorAll('.chips').forEach((ch) => {
+  box.querySelectorAll('.chips[data-key]').forEach((ch) => {
     ch.addEventListener('click', (e) => {
       const b = e.target.closest('.chip');
       if (!b) return;
@@ -2452,15 +2876,42 @@ function applyCharDesc(ch, fresh) {
   if (merged.bodyType) p.body = merged.bodyType;
 
   const info = merged.clothingInfo;
+  /* Phase 5 · script → COSTUME: the description is matched against
+     the category's costume catalog and the matching costume (model +
+     garment colour + accessories) is worn. A costume the USER picked
+     in the editor survives regeneration until the script itself
+     changes the clothing line — the established look persists. */
+  const scriptChanged = normV(fresh.clothing) !== normV(old && old.scriptClothing);
+  if (scriptChanged && old && old.user) {
+    /* the script wrote a new clothing line — the old costume lock
+       belongs to the old look and is released with it */
+    delete old.user.costume;
+  }
+  const locked = !!(old && old.user && old.user.costume);
+  merged.scriptClothing = fresh.clothing || '';   /* baseline for the next run */
   if (info && info.outfit) {
-    p.outfit = info.outfit;
-    p.tint = info.color || null;
-    p.model = 'auto';                 /* the OUTFIT decides the actor */
-    if (info.colorWord && TOP_COLORS.some(t => t.id === info.colorWord)) {
-      p.top = info.colorWord;         /* primitive-fallback shirt colour */
+    const catId = deriveCategory(p);
+    const sug = suggestCostume(catId, info);
+    if (sug && !locked) {
+      applyCostumeToParams(p, sug, catId);
+    } else if (!locked) {
+      /* FIX: the script asks for an outfit the catalog has no costume
+         for (e.g. an adult "t-shirt") — the previous costume id must
+         not survive, or the editor would keep showing the old costume
+         chip active on an actor that no longer wears it */
+      p.costume = '';
+      p.outfit = info.outfit;
+      p.tint = info.color || null;
+      p.model = 'auto';               /* the OUTFIT decides the actor */
+      p.extras = (info.extras || []).slice();   /* the script's own accessories */
     }
-    if (info.shoesWord && SHOE_COLORS.some(t => t.id === info.shoesWord)) {
-      p.shoes = info.shoesWord;
+    if (!locked) {
+      if (info.colorWord && TOP_COLORS.some(t => t.id === info.colorWord)) {
+        p.top = info.colorWord;       /* primitive-fallback shirt colour */
+      }
+      if (info.shoesWord && SHOE_COLORS.some(t => t.id === info.shoesWord)) {
+        p.shoes = info.shoesWord;
+      }
     }
   } else if (p.category && p.model && p.model !== 'auto' &&
              !categoryModels(p.category).includes(p.model)) {
@@ -3067,7 +3518,28 @@ function bindUI() {
 
   /* character library */
   $('btnNewChar').addEventListener('click', newChar);
+  /* Phase 5: filter chips + card actions (select · enlarge · duplicate · delete) */
+  const filters = $('charFilters');
+  if (filters) filters.addEventListener('click', (e) => {
+    const b = e.target.closest('.char-filter');
+    if (!b) return;
+    charFilter = b.dataset.cat || '';
+    renderCharList();
+  });
   $('charList').addEventListener('click', (e) => {
+    const zoom = e.target.closest('[data-zoom]');
+    if (zoom) {
+      e.stopPropagation();
+      openCharZoom(zoom.dataset.zoom);
+      return;
+    }
+    const dup = e.target.closest('[data-dup]');
+    if (dup) {
+      e.stopPropagation();
+      selCharId = dup.dataset.dup;
+      duplicateChar();
+      return;
+    }
     const del = e.target.closest('[data-del]');
     if (del) {
       e.stopPropagation();
@@ -3470,7 +3942,15 @@ function init() {
       CHAR_CATEGORIES, VOICE_POOLS, NARRATOR_VOICES, poolEntryFor,
       parseClothing, parseCharacterDescriptions, parseSceneDescriptions,
       pickModelFor, outfitModelFor, categoryModels
-    }
+    },
+    /* ---- Phase 5 test hooks — library redesign + costumes ---- */
+    costumes: COSTUMES,
+    costumesFor, costumeById, suggestCostume,
+    applyCharDesc, applyScriptDescriptions,
+    renderCharList, renderCharEditor,
+    openCharZoom, closeCharZoom,
+    shots: () => (window.__charPreview ? window.__charPreview.cache.size : -1),
+    saveNow: save
   };
 }
 

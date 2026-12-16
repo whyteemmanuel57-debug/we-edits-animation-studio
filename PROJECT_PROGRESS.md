@@ -989,3 +989,138 @@ final code.
 Phase 5 remains NOT started — recommend proceeding only now that these
 pass.**
 
+---
+
+# Phase 5 · Character Library redesign + costume system
+
+## 1. 📐 Design
+
+**R0-B0 removed from the library, legacy saves keep building.**
+The robot is gone from every preset, select and the example script
+(`MODEL_LIST` hides it unless a save already wears it). On load,
+`migrateRobots()` converts an old robot character **in place** — same
+`id`, so every scene cast, script mapping and saved voice reference
+keeps working; only the model/label change.
+
+**Nine categories, never mixed** (`casting.js · CHAR_CATEGORIES`):
+`baby · maleChild · femaleChild · maleTeen · femaleTeen · adultMale ·
+adultFemale · maleSenior · femaleSenior`. Each owns its own model pool,
+voice pool and costume catalog; `pickModelFor()` hashes the character
+name so two characters in one category don't collide while the pool has
+room. 15 rigged human GLBs total (every model except `robot`).
+
+**Library UI** (`studio.js`): card grid with a large full-body 3-D
+preview (clothing + footwear included), name + category on every card,
+category filter chips, and per-card Zoom / Duplicate / Customise /
+Delete. The zoom modal is a live rotate-and-zoom viewer (drag = spin,
+wheel = pinch). Snapshots are cached per parameter key
+(`charPreview.js`) and invalidated when rendering code changes.
+
+**Costume system:**
+- Per-category catalog (`COSTUMES`, 36 entries) — a baby can never land
+  on an adult suit. Each costume = model + outfit + tint + accessories.
+- **Script → costume**: `parseClothing()` reads the script's clothing
+  line, `suggestCostume(catId, info)` matches it against the category's
+  catalog (outfit match, then colour + accessories break the tie). The
+  suggestion appears as an one-click "✨ your script suggests …" chip.
+- **User override wins**: picking a costume/colour/accessory sets
+  `desc.user.costume`, which survives script regeneration **until the
+  script itself changes its clothing line** — then the lock is released
+  and the new suggestion applies.
+- Saved costumes: "💾 Save current look" → reusable from any character
+  of the same category (the same clothes on that character's own body,
+  hair and voice).
+- Accessories are real fitted 3-D pieces (`accessories.js`) that move
+  with the rig in every scene: tie, glasses, cap, headscarf, apron,
+  backpack, bib.
+
+**Headscarf fit** (`SCARF_FIT`): a per-model fine-fit table (4°×4°
+grid, ρ = 48 + round((ρ₀−1)·100), 1-cell dilation, 13 models —
+`elderlyMan`/`fisherman` keep their baked headwear as an outer layer)
+plus `swellToHair()` (bilinear + pole lift) so the fabric swells over
+hair volume instead of clipping through it.
+
+## 2. 🧪 QA — 12/12 PASS (live browser, real renders)
+
+| # | Test | How it was run | Result |
+|---|------|----------------|--------|
+| ① | Nine categories, no age/gender mixing | `CHAR_CATEGORIES` length/ids asserted in-page; pools checked per category | ✅ 9/9 ids correct |
+| ② | Create / edit / duplicate / delete character | real card clicks + editor bindings (dup, delete, costume chips) | ✅ |
+| ③ | Large full-body 3-D previews incl. clothing & footwear | `requestSnapshot` per character → `SEE-library-final.jpg` (9/9 rendered, 0 errors) | ✅ |
+| ④ | Costume per age group | one catalog costume per category rendered → `SEE-costumes-final.jpg` (9/9) | ✅ |
+| ⑤ | Accessories + hairstyle | glasses GREEN on all 15 models; tie adds 3 meshes (13→16); headscarf/cap/bib/apron/backpack shots | ✅ |
+| ⑥ | Save / reopen project | `saveNow()` + reload: characters, costumes, scenes, theme intact | ✅ |
+| ⑦ | Reuse a saved costume | saved "QA Suit" from Ben → applied to a duplicate via the real Apply button → params matched exactly (`costume/model/outfit/tint/extras/category`) | ✅ |
+| ⑧ | Costume consistency across scenes | Ben cast in 2 scenes → both scene actors reported **identical** params (`am-suit / businessman / #1e2f52 / [tie]`) | ✅ |
+| ⑨ | Script suggestion + user override | 6-step run: script→`am-suit` ✅ · user override→`am-office` ✅ · same-script re-run keeps it ✅ · script changes line→lock released ✅ · unknown clothing keeps look ✅ · known outfit again→suggestion ✅ | ✅ |
+| ⑩ | R0-B0 removed without breaking old projects | crafted legacy save (robot `chR` + 2 scenes + story) → reload: robot **migrated in place** (`chR` kept, renamed "Rowan"), scene cast still 2, robot **not** offered in the actor select, story intact | ✅ |
+| ⑪ | Desktop + mobile responsive | real studio at 1000 px: **6 columns × 2 rows**, `overflowX 0`; at 390 px: **2 columns × 5 rows**, `overflowX 0`, media queries `max-width:700px/420px` fire | ✅ |
+| ⑫ | Uploaded-reference compatibility | synthetic photo uploaded through the real file input → analysed (`Tan skin · red top…`), model pinned; then a **hostile** script regeneration (senior/judge robe/white hair) → params byte-identical, `source:'reference'` lock held | ✅ |
+
+**Bugs found & fixed during this QA:**
+1. **Ray-test bucketing bug** — shell triangle centroids were measured
+   from the world origin instead of the head centre `C`, so bucket
+   lookup found almost nothing and every ray looked "open". Fixed
+   (`angOf(cx−C.x, cy−C.y, cz−C.z)`); the whole fit audit was re-run.
+2. **Reversed matrix multiply in the fit-table builder** — the old
+   `SCARF_FIT` was measured with a hand-rolled `mul(A,B)` that returns
+   `B×A`, under-measuring back-of-head hair by up to 0.21ρ (elderlyWoman
+   bun poked through). Rebuilt with `applyBoneTransform` + `matrixWorld`
+   (= the GPU chain); honest comment left in the source.
+3. **Stale costume id** (this session) — when the script changed its
+   clothing line to an outfit the catalog has no costume for (e.g. an
+   adult "t-shirt"), the old costume id stayed on the params while the
+   model/outfit changed, so the editor showed the wrong chip active.
+   Fixed in `applyCharDesc()` (`p.costume = ''` + the script's own
+   accessories in that branch).
+
+**Headscarf fit audit (corrected skinning, 13 models):**
+`viol = 0` on every model — `babyCharacter 876 rays`, `child 24073`,
+`teenCharacter 12084`, `teenGirl 40`, `hoodieTeen 3010`, `man 6335`,
+`businessman 5856`, `manInTshirt 8680`, `woman 993`,
+`womanInSweater 54382`, `judge 347`, `elderlyWoman 8024` — worst
+penetration 0.0000 (margin 0.004). Residual "open" rays are only the
+intended face opening / hem edge.
+
+**Console: 0 errors** (one benign `PCFSoftShadowMap` deprecation
+warning from three.js itself).
+
+## 3. ⚠️ Honest limitations
+
+- **Baked GLB clothing.** A "costume" = actor model + garment tint +
+  fitted accessories. The garments are painted into the model's
+  texture, so a costume cannot add a physically new garment mesh (no
+  jacket-over-shirt layering); warm-hued garments resist cool tints.
+- **Hairstyle / hair colour are metadata only** on GLB actors — they
+  are stored, shown and reused, but the actor keeps its baked hairstyle.
+- **One kid GLB** (`child`) serves both child genders; differentiation
+  comes from category, costume and colour.
+- **Photo references cannot rebuild a 3-D body/face/hair** — they match
+  colours and pin the actor (see §5 above); age/gender aren't detected.
+- **Per-model anchor quirks** remain: face `dy/dz/mz` calibration per
+  model, prim mouth sits low on baby/child, `elderlyMan`/`fisherman`
+  baked cap+glasses overlap (headwear stays an outer layer), knot/tail
+  of the headscarf may sit inside long hair.
+- **Headscarf fit is per-model tabulated**, not solved generally — a
+  new model needs a `SCARF_FIT` row (the measurement script and the
+  corrected methodology are documented in the source comment).
+- **Free-only**: everything above runs client-side; no paid API is
+  called for library, costumes or reference analysis.
+
+## 4. 📦 Delivery
+
+- All changed JS `node --check` clean (`studio.js`, `casting.js`,
+  `accessories.js`, `characterGLB.js`, `charPreview.js`, `sw.js`,
+  `server.js`).
+- Cache bumps: `studio.js?v=35`, `characterGLB.js?v=39`,
+  `accessories.js?v=38`, `studio3d.html` module `?v=35`, service
+  worker `we-edits-v7`.
+- QA captures in `public/_shots/`: `SEE-library-final.jpg`,
+  `SEE-costumes-final.jpg`, `SEE-scarf-fit-v2.jpg`,
+  `fitdata-c1/c2/c3.jpg` (corrected measurements).
+- Test data cleaned up: default 9 characters, 0 scenes, 0 saved
+  costumes, no console errors.
+
+**Status: Phase 5 (library redesign + costume system) complete —
+12/12 tests PASS. Phase 6+ NOT started.**
+

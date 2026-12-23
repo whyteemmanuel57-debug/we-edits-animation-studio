@@ -100,12 +100,13 @@ function extractDelivery(text) {
 }
 
 /* "Ben said: \"Look!\"" / "\"Look!\" said Ben" → quote + speaker */
-const ATTR_VERBS = ['said', 'says', 'reply', 'replies', 'replied', 'ask', 'asks', 'asked',
+const ATTR_VERBS = ['said', 'says', 'say', 'reply', 'replies', 'replied', 'ask', 'asks', 'asked',
   'shout', 'shouts', 'shouted', 'whisper', 'whispers', 'whispered', 'cry', 'cries', 'cried',
   'add', 'adds', 'added', 'continue', 'continues', 'continued', 'mutter', 'mutters', 'muttered',
   'call', 'calls', 'called', 'exclaim', 'exclaims', 'exclaimed', 'beg', 'begs', 'begged',
   'sigh', 'sighs', 'sighed', 'yell', 'yells', 'yelled', 'groan', 'groans', 'groaned',
-  'laugh', 'laughs', 'laughed', 'smile', 'smiles', 'smiled', 'note', 'notes'];
+  'laugh', 'laughs', 'laughed', 'smile', 'smiles', 'smiled', 'note', 'notes',
+  'answer', 'answers', 'answered', 'nod', 'nods', 'nodded', 'tell', 'tells', 'told'];
 const verbRe = new RegExp('^(?:' + ATTR_VERBS.join('|') + ')$', 'i');
 function pullQuoted(line) {
   const m = line.match(/["\u201C]([^"\u201C\u201D]{2,240})["\u201D]/);
@@ -114,8 +115,13 @@ function pullQuoted(line) {
   const after = line.slice(m.index + m[0].length).trim();
   let speaker = null, narrBefore = before, narrAfter = after;
 
-  /* form 1: "Mia met Ben. Ben said:" */
-  const bStrip = before.replace(/\s*[:]?\s*$/, '');
+  /* form 1: "Mia met Ben. Ben said:" — the attribution lives in the
+     LAST sentence of the pre-quote text. Using the whole line would
+     mis-attribute to an earlier sentence's subject ("Ana kicked the
+     ball. Leo laughed and said:" → must be Leo, not Ana). */
+  const scope = before.split(/(?<=[.!?…])\s+/).pop() || before;
+  const head = before.slice(0, Math.max(0, before.length - scope.length));
+  const bStrip = scope.replace(/\s*[:]?\s*$/, '');
   const bVerb = bStrip.match(/^(.*?)\b([A-Za-zÀ-þ]+)$/);
   if (bVerb && verbRe.test(bVerb[2])) {
     let namePart = bVerb[1].replace(/\s*[:]?\s*$/, '').trim();
@@ -134,7 +140,7 @@ function pullQuoted(line) {
     }
     if (nm && nm[0] && !NOT_A_NAME.test(nm[0])) {
       speaker = titleCase(nm[0]);
-      narrBefore = namePart.slice(0, nm.index).trim();
+      narrBefore = (head + namePart.slice(0, nm.index)).trim();
     }
   } else {
     /* form 2: "\"Look!\" said Ben." */
@@ -167,6 +173,32 @@ export function parseScript(text) {
     const s = line.trim();
     if (!s || s.startsWith('[') || /^\([^)]+\)$/.test(s)) return [line];
     if (SCENE_MARK.test(s) || SCREENPLAY_MARK.test(s)) return [line];
+    /* TWO quoted speeches on one prose line
+       ("Ana said: "…" Leo answered: "…") → one line per speech so
+       every speaker is parsed instead of only the first. Only split
+       when the tail is itself an attributed speech — a narrative
+       continuation ("…?" Then Ana left.) stays on its line. */
+    if (/["“”]/.test(s)) {
+      let depth = 0, last = 0;
+      const segs = [];
+      for (let i = 0; i < s.length; i++) {
+        const ch = s[i];
+        if (ch !== '"' && ch !== '“' && ch !== '”') continue;
+        depth ^= 1;
+        if (depth) continue;                 /* opening quote */
+        const tail = s.slice(i + 1).match(/^\s+([^"“]{0,160}?)["“]/);
+        if (!tail) continue;
+        const pre = tail[1].replace(/\s+$/, '');
+        const attr =
+          /(^|\s)[A-ZÀ-Þ][\w'’]*(?:\s+[A-ZÀ-Þ][\w'’]*){0,2}\s*:\s*$/.test(pre) ||
+          /\b(?:said|says|say|asked|asks|ask|replied|replies|reply|shouted|shouts|whispered|whispers|muttered|mutters|added|continued|yelled|cried|exclaimed|smiled|nodded|nod|nods|laughs|laughed|laugh|answers|answer|answered|called|exclaims|exclaimed|told|tells)\s*:?\s*$/i.test(pre);
+        if (attr) { segs.push(s.slice(last, i + 1)); last = i + 1; }
+      }
+      if (segs.length) {
+        segs.push(s.slice(last));
+        return segs.map((p) => p.trim()).filter(Boolean).flatMap((p) => expandInline(p));
+      }
+    }
     const labelled = LABELLED_SPEAKER.test(s) || MIXED_LABEL.test(s);
     if (!/\[[^\]]{1,300}\]/.test(s) &&
         !(labelled === false && /\([^)]{1,160}\)/.test(s))) return [line];

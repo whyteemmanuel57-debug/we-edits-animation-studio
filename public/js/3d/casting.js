@@ -50,7 +50,7 @@ export const CHAR_CATEGORIES = [
     desc: 'Boys 13–19 — hoodie, uniform, sportswear, tee' },
   { id: 'femaleTeen',   label: 'Teen girl',    emoji: '🎀',
     age: 'teen',
-    models: ['teenGirl', 'hoodieTeen'],
+    models: ['teenGirl'],
     desc: 'Girls 13–19 — hoodie, uniform, dress, sportswear' },
   { id: 'adultMale',    label: 'Adult male',   emoji: '🧔',
     age: 'adult',

@@ -16,7 +16,7 @@
    support a real conclusion — the UI shows that message instead of
    pretending an image was used.
    ============================================================ */
-import { SKIN_TONES, HAIR_COLORS, TOP_COLORS, BOTTOM_COLORS, SHOE_COLORS } from './character.js?v=29';
+import { SKIN_TONES, HAIR_COLORS, TOP_COLORS, BOTTOM_COLORS, SHOE_COLORS } from './character.js?v=33';
 import { ENVIRONMENTS } from './environments.js';
 
 export const REF_MAX_MB = 8;

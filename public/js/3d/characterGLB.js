@@ -35,10 +35,10 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js';
 import { makeMat } from './materials.js';
-import { defaultParams, primHeight } from './character.js';
+import { defaultParams, primHeight, HAIR_COLORS, SKIN_HEX } from './character.js?v=33';
 /* casting.js is dependency-free (no THREE) — no import cycle */
-import { outfitModelFor, pickModelFor } from './casting.js?v=29';
-import { attachAccessories, disposeAccessories } from './accessories.js?v=38';
+import { outfitModelFor, pickModelFor } from './casting.js?v=30';
+import { attachAccessories, disposeAccessories } from './accessories.js?v=42';
 
 /* ---------------- model catalogue (CC0 · grab3d.com) ----------------
    Phase 5: 16 rigged models covering all NINE character categories
@@ -649,7 +649,12 @@ function assemble(proto, p, modelId) {
      characters sharing the model. */
   const instMats = [];
   const tintHex = p.tint || null;
-  const skinHex = p.skinTint || null;      /* reference-image skin tone (Fix 3) */
+  /* Phase pre-5 · Fix 3: the recolourer needs a HEX. Previously it
+     read only p.skinTint, which reference-image analysis sets — a
+     plain swatch click set p.skin (a tone ID) and changed NOTHING
+     on the model. Resolve: exact photo tone wins, else the palette
+     hex for the chosen tone. */
+  const skinHex = p.skinTint || SKIN_HEX[p.skin] || null;
   if (tintHex || skinHex) {
     const key = modelId + '|' + (tintHex || '') + '|' + (skinHex || '');
     clone.traverse((o) => {
@@ -688,11 +693,22 @@ function assemble(proto, p, modelId) {
   const ageScale = MODEL_AGE_SCALE[modelId]
     ? (MODEL_AGE_SCALE[modelId][p.age] || 1)
     : ({ child: 0.72, teen: 0.9, adult: 1, senior: 0.97 }[p.age] || 1);
+  /* Phase pre-5 · HEIGHT SYSTEM — measured native heights normalised
+     to one believable scale per age band (all models stand on y=0,
+     so scaling about the origin keeps feet planted):
+       baby 0.85 < child 1.30 < teen ≤1.62 < adult F 1.65–1.70
+       < adult M 1.78–1.80 (seniors: F 1.60 / M 1.75) */
+  const HEIGHT_SCALE = {
+    hoodieTeen:   0.953,   /* 1.70 → 1.62 */
+    teenCharacter: 0.982,  /* 1.65 → 1.62 */
+    judge:        0.952    /* 1.68 → 1.60 — senior women read shorter */
+  };
+  const heightScale = HEIGHT_SCALE[modelId] || 1;
   const outer = new THREE.Group();
   const inner = new THREE.Group();
-  inner.scale.setScalar(ageScale);
+  inner.scale.setScalar(ageScale * heightScale);
   /* lift so the feet rest on y = 0 (models are origin-at-hips) */
-  inner.position.y = -(proto.grabMinY || 0) * ageScale;
+  inner.position.y = -(proto.grabMinY || 0) * ageScale * heightScale;
   inner.add(clone);
   outer.add(inner);
 
@@ -739,7 +755,25 @@ function assemble(proto, p, modelId) {
     b.add(m);
     return m;
   };
-  rig._extras = attachAccessories(rig, p.extras);
+  /* Phase pre-5 · fitted hair piece — 'auto' gives girl categories
+     on the shared androgynous meshes (child, teenCharacter,
+     hoodieTeen, teenGirl) a readable silhouette; 'none' or an
+     explicit piece always wins over the rule. */
+  const hpVal = p.hairPiece || 'auto';
+  let hp = '';
+  if (hpVal !== 'auto') hp = hpVal === 'none' ? '' : hpVal;
+  else {
+    const femCat = p.category === 'femaleChild' || p.category === 'femaleTeen';
+    const femHint = !p.category && (p.age === 'child' || p.age === 'teen') &&
+      ['long', 'ponytail', 'bun'].indexOf(p.hairStyle) >= 0;
+    if ((femCat || femHint) && ['child', 'teenCharacter', 'hoodieTeen', 'teenGirl'].indexOf(modelId) >= 0) {
+      hp = (p.age === 'child' || p.category === 'femaleChild') ? 'hairBob' : 'hairPonytail';
+    }
+  }
+  const accIds = (Array.isArray(p.extras) ? p.extras : []).slice();
+  if (hp) accIds.push(hp);
+  const hairHex = (HAIR_COLORS.find((h) => h.id === p.hairColor) || {}).hex || '#5b3a1e';
+  rig._extras = attachAccessories(rig, accIds, { hairColor: hairHex });
 
   /* ================= flush: proxies → real bones ================= */
   const worlds = boneList.map(() => new THREE.Quaternion());

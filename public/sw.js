@@ -8,7 +8,7 @@
    To release an update: bump VERSION below. Old caches are
    deleted on activate, so users pick up new files next visit.
    ============================================================ */
-const VERSION = 'we-edits-v7';
+const VERSION = 'we-edits-v8';
 const PRECACHE = [
   '/',
   '/studio3d.html',

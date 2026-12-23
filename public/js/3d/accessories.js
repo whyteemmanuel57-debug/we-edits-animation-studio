@@ -431,8 +431,41 @@ const SCARF_FIT = {
    toward +X); the char code is 48 + round((rho-1)*100), rho in units
    of the scarf ellipsoid.  Both shell pieces swell by the same
    field, so their shared edge circle stays seamless. */
-function swellToHair(geo, sx, sy, rows) {
+function swellToHair(geo, sx, sy, rows, opts) {
   if (!rows) return;
+  const damp = (opts && opts.damp != null) ? opts.damp : 1;
+  const blur = (opts && opts.blur) || 0;
+  /* Numeric grid of the 4° fit cells, with an optional wrapped 3×3
+     blur (hair pass): the raw child table jumps k by up to 0.33
+     between neighbouring cells — at shell scale that renders as
+     paper-bag facets. Blur rounds the steps while keeping the
+     average clearance over the baked hair. Scarf calls (no opts)
+     take the exact pre-pass path. */
+  let grid = rows.map((r) => {
+    const a = new Array(90);
+    for (let j = 0; j < 90; j++) a[j] = r.charCodeAt(j) - 48;
+    return a;
+  });
+  for (let p = 0; p < blur; p++) {
+    const src = grid;
+    const out = src.map((a) => a.slice());
+    for (let i = 0; i < src.length; i++) {
+      for (let j = 0; j < 90; j++) {
+        let s = 0, n = 0;
+        for (let di = -1; di <= 1; di++) {
+          const ii = Math.min(src.length - 1, Math.max(0, i + di));
+          for (let dj = -1; dj <= 1; dj++) {
+            const jj = ((j + dj) % 90 + 90) % 90;
+            s += src[ii][jj]; n++;
+          }
+        }
+        out[i][j] = s / n;
+      }
+    }
+    grid = out;
+  }
+  const cell = (i, j) =>
+    grid[Math.min(grid.length - 1, Math.max(0, i))][((j % 90) + 90) % 90];
   /* The apex is ONE vertex but row 0 spans all 90 psi cells — it must
      carry the ring maximum or hair taller than its own psi cell pokes
      through (womanInSweater: row0 max 1.10 vs pole sample 1.06,
@@ -440,9 +473,8 @@ function swellToHair(geo, sx, sy, rows) {
      nothing elsewhere (12 models already have pole == row0max) and
      sits on top of the hair's own apex bump, so no visible nub. */
   let row0max = 0;
-  const r0row = rows[0];
   for (let c = 0; c < 90; c++) {
-    const ch = r0row.charCodeAt(c) - 48;
+    const ch = cell(0, c);
     if (ch > row0max) row0max = ch;
   }
   const poleK = 1 + row0max / 100;
@@ -463,14 +495,14 @@ function swellToHair(geo, sx, sy, rows) {
     const fx = b - j0;
     j0 = ((j0 % 90) + 90) % 90;
     const j1 = (j0 + 1) % 90;
-    const r0 = rows[i0], r1 = rows[i0 + 1];
-    const k00 = 1 + (r0.charCodeAt(j0) - 48) / 100;
-    const k01 = 1 + (r0.charCodeAt(j1) - 48) / 100;
-    const k10 = 1 + (r1.charCodeAt(j0) - 48) / 100;
-    const k11 = 1 + (r1.charCodeAt(j1) - 48) / 100;
+    const k00 = 1 + cell(i0, j0) / 100;
+    const k01 = 1 + cell(i0, j1) / 100;
+    const k10 = 1 + cell(i0 + 1, j0) / 100;
+    const k11 = 1 + cell(i0 + 1, j1) / 100;
     const k = (k00 * (1 - fx) + k01 * fx) * (1 - fy) +
               (k10 * (1 - fx) + k11 * fx) * fy;
-    const kk = (i0 === 0 && fy === 0) ? Math.max(k, poleK) : k;
+    let kk = (i0 === 0 && fy === 0) ? Math.max(k, poleK) : k;
+    if (damp !== 1) kk = 1 + (kk - 1) * damp;
     if (kk !== 1) pos.setXYZ(i, vx * kk, vy * kk, vz * kk);
   }
   pos.needsUpdate = true;
@@ -521,6 +553,79 @@ function buildHeadscarf(model) {
   tail.position.set(0, senior ? -0.115 : -0.19, senior ? -0.155 : -0.17);
   tail.rotation.x = -0.25;
   g.add(tail);
+  return g;
+}
+
+/* ============================================================
+   Phase pre-5 · FITTED HAIR PIECES (gender-readable silhouettes)
+   ------------------------------------------------------------
+   The child / teenCharacter / hoodieTeen / teenGirl meshes carry
+   short androgynous baked hair, so a boy and a girl on the shared
+   child mesh were literally identical. These pieces reuse the
+   headscarf's proven shell machinery (SCARF_FIT + swellToHair):
+   a crown that hugs the baked hair, plus a face-gapped skirt —
+   bob length (jaw) or a ponytail (short skirt + tie + tail) —
+   in the character's own hair colour. They attach to the face
+   anchor exactly like the headscarf, so they follow the head.
+   ============================================================ */
+function buildHairPiece(model, style, opts) {
+  const g = new THREE.Group();
+  const hex = (opts && opts.hairColor) || '#5b3a1e';
+  const mat = cloth(hex);
+  const fit = SCARF_FIT[model] || null;
+  /* HAIR PASS 2 (user feedback: "lamp shade" on the teen girl,
+     "paper bag" on the girl). The pass-1 piece reused the HEADSCARF
+     frame — sized for an adult skull plus a loose scarf at anchor
+     scale 0.72 — so on child/teen heads it floated ~1.7× skull
+     width, and the child fit table's raw cells (k ≤ 1.33, jumping
+     0.33 between neighbours) rendered as facets. Now: a per-model
+     SHRINK pulls the whole piece (crown, skirt, tie, tail — their
+     mutual geometry is preserved) onto the actual skull; the swell
+     is blurred (2 passes) and mildly damped; the mesh has finer
+     vertical tessellation; and the crown edge drops lower so it
+     covers the baked hairline — exposed baked hair in a different
+     colour is what made it read as a costume wig. */
+  const SHRINK = {
+    babyCharacter: 0.56, child: 0.56,
+    teenGirl: 0.76, teenCharacter: 0.76, hoodieTeen: 0.76
+  };
+  const shrink = (SHRINK[model] != null) ? SHRINK[model] : 0.76;
+  const sx = 1.02, sy = 1.7, py = -0.02;
+  const mk = (thetaStart, thetaLen, gap) => {
+    const phiStart = gap ? Math.PI / 2 + gap : 0;
+    const phiLen = gap ? Math.PI * 2 - 2 * gap : Math.PI * 2;
+    const geo = new THREE.SphereGeometry(0.19, 90, 26, phiStart, phiLen, thetaStart, thetaLen);
+    swellToHair(geo, sx, sy, fit, { blur: 2, damp: 0.9 });
+    const m = mesh(geo, mat);
+    m.scale.set(sx, sy, sx);
+    m.position.y = py;
+    return m;
+  };
+  if (style === 'ponytail') {
+    g.add(mk(0, 1.12, 0));                        /* crown → past hairline */
+    g.add(mk(1.12, 0.35, 0.72));                  /* to ear level, face open */
+    /* Tie on the BACK OF THE SKULL (local y +0.15 ≈ above ear line
+       for every model at anchor scale 0.72 — the old y −0.05 put it
+       under the skirt). The tail PIVOTS at the tie and drifts back
+       (z −0.055) so it hangs clear behind the neck/hood instead of
+       being swallowed by a hoodie's hood volume (verified: the old
+       tail landed at z −0.08…−0.18 = inside the teen hood). */
+    const tie = mesh(new THREE.SphereGeometry(0.036, 12, 10), mat);
+    tie.position.set(0, 0.15, -0.24);
+    g.add(tie);
+    const tailG = new THREE.Group();
+    tailG.position.set(0, 0.15, -0.25);
+    tailG.rotation.x = -0.1;
+    const tail = mesh(new THREE.SphereGeometry(0.05, 12, 16), mat);
+    tail.scale.set(1, 3.4, 1);
+    tail.position.set(0, -0.16, -0.055);
+    tailG.add(tail);
+    g.add(tailG);
+  } else {                                          /* bob — jaw length */
+    g.add(mk(0, 1.12, 0));                         /* crown → past hairline */
+    g.add(mk(1.12, 0.78, 0.72));                   /* skirt to jaw, face open */
+  }
+  g.scale.setScalar(shrink);
   return g;
 }
 
@@ -621,6 +726,8 @@ const EXTRA_MAP = {
   glasses:   { anchor: 'head',  build: () => buildGlasses() },
   cap:       { anchor: 'head',  build: (k, model) => buildCap(model) },
   headscarf: { anchor: 'head',  build: (k, model) => buildHeadscarf(model) },
+  hairBob:      { anchor: 'head', build: (k, model, opts) => buildHairPiece(model, 'bob', opts) },
+  hairPonytail: { anchor: 'head', build: (k, model, opts) => buildHairPiece(model, 'ponytail', opts) },
   tie:       { anchor: 'chest', bone: 'Spine01', build: (k) => buildTie(k),
                off: (k) => new THREE.Vector3(0, 0, 0) },
   apron:     { anchor: 'chest', bone: 'Spine01', build: (k) => buildApron(k),
@@ -633,7 +740,7 @@ const EXTRA_MAP = {
 
 /* attach every requested accessory to the actor; returns the groups
    so the caller can dispose them with the actor */
-export function attachAccessories(rig, ids) {
+export function attachAccessories(rig, ids, opts) {
   if (!rig || !ids || !ids.length) return [];
   const k = rig._fit || 1;
   const made = [];
@@ -643,7 +750,7 @@ export function attachAccessories(rig, ids) {
     try {
       if (def.anchor === 'head') {
         if (!rig._faceAnchor) return;
-        const node = def.build(1, rig._glb);   /* prim-head units + model id for per-model fit */
+        const node = def.build(1, rig._glb, opts);   /* prim-head units + model id for per-model fit */
         rig._faceAnchor.add(node);
         made.push(node);
       } else {

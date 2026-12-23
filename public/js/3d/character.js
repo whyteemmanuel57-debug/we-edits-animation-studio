@@ -13,7 +13,7 @@
    ============================================================ */
 import * as THREE from 'three';
 import { makeMat } from './materials.js';
-import { tryBuildGLB, resolveModel, modelLoadState, modelErrorOf } from './characterGLB.js?v=38';
+import { tryBuildGLB, resolveModel, modelLoadState, modelErrorOf } from './characterGLB.js?v=43';
 
 /* ---------------- option palettes ---------------- */
 export const SKIN_TONES = [
@@ -26,9 +26,22 @@ export const SKIN_TONES = [
   { id: 'dark',    label: 'Dark',    hex: '#5a3421' }
 ];
 
+/* Phase pre-5 · tone id → hex. The GLB recolourer needs a HEX, but
+   the editor stores a tone ID (p.skin). Both used to be wired only
+   through reference-image analysis (p.skinTint), so a swatch click
+   changed the ID and NOTHING on the 3D model. Every consumer now
+   resolves through this map; p.skinTint still wins when set (exact
+   photo-matched tone). */
+export const SKIN_HEX = (() => {
+  const m = Object.create(null);
+  SKIN_TONES.forEach((t) => { m[t.id] = t.hex; });
+  return m;
+})();
+
 export const HAIR_COLORS = [
   { id: 'black',   label: 'Black',   hex: '#26221f' },
   { id: 'brown',   label: 'Brown',   hex: '#5b3a1e' },
+  { id: 'darkbrown', label: 'Dark brown', hex: '#3a2219' },
   { id: 'auburn',  label: 'Auburn',  hex: '#8c4a22' },
   { id: 'blonde',  label: 'Blonde',  hex: '#e9c46a' },
   { id: 'gray',    label: 'Gray',    hex: '#b9b9c0' },
@@ -121,6 +134,9 @@ export function defaultParams(over = {}) {
        garment tint it carries and the accessories attached to it */
     category: '',          /* age/gender category id (casting.CHAR_CATEGORIES) */
     costume: '',           /* COSTUMES id — '' = custom / not from the catalog */
+    hairPiece: 'auto',      /* fitted hair accessory: 'auto' (default rule — girl
+                               categories on shared androgynous meshes get a bob /
+                               ponytail) | 'none' | 'hairBob' | 'hairPonytail' */
     tint: null,            /* garment colour (#hex) applied to the GLB atlas */
     extras: []             /* accessory ids worn over the actor */
   }, over);
@@ -134,10 +150,10 @@ export function defaultParams(over = {}) {
    itself is human-only now. */
 export const PRESETS = [
   { name: 'Milo', params: { skin:'fair',   hairStyle:'short', hairColor:'brown',  top:'pink',   bottom:'cream',   shoes:'white', body:'slim',   age:'child',  expression:'happy',   model:'babyCharacter', category:'baby' } },
-  { name: 'Max',  params: { skin:'tan',    hairStyle:'spiky', hairColor:'black',  top:'blue',   bottom:'khaki',   shoes:'white', body:'normal', age:'child',  expression:'neutral', model:'child',         category:'maleChild' } },
-  { name: 'Luna', params: { skin:'fair',   hairStyle:'long',  hairColor:'brown',  top:'yellow', bottom:'indigo',  shoes:'red',   body:'slim',   age:'child',  expression:'happy',   model:'child',         category:'femaleChild' } },
+  { name: 'Max',  params: { skin:'tan',    hairStyle:'spiky', hairColor:'black',  top:'blue',   bottom:'khaki',   shoes:'white', body:'normal', age:'child',  expression:'neutral', model:'child',         category:'maleChild',  costume:'kid-casual',  outfit:'casual', tint:'#3f7fd6' } },
+  { name: 'Luna', params: { skin:'fair',   hairStyle:'long',  hairColor:'brown',  top:'yellow', bottom:'indigo',  shoes:'red',   body:'slim',   age:'child',  expression:'happy',   model:'child',         category:'femaleChild', costume:'kidf-casual', outfit:'casual', tint:'#e07ba8', hairPiece:'auto' } },
   { name: 'Kai',  params: { skin:'olive',  hairStyle:'short', hairColor:'black',  top:'teal',   bottom:'denim',   shoes:'black', body:'normal', age:'teen',   expression:'neutral', model:'teenCharacter', category:'maleTeen' } },
-  { name: 'Nova', params: { skin:'bronze', hairStyle:'long',  hairColor:'auburn', top:'purple', bottom:'black',   shoes:'blue',  body:'slim',   age:'teen',   expression:'happy',   model:'teenGirl',      category:'femaleTeen' } },
+  { name: 'Nova', params: { skin:'bronze', hairStyle:'long',  hairColor:'darkbrown', top:'purple', bottom:'black',   shoes:'blue',  body:'slim',   age:'teen',   expression:'happy',   model:'teenGirl',      category:'femaleTeen', costume:'teenf-hoodie', outfit:'hoodie', tint:'#b06fb0', hairPiece:'auto' } },
   { name: 'Ben',  params: { skin:'light',  hairStyle:'short', hairColor:'brown',  top:'navy',   bottom:'gray',    shoes:'black', body:'normal', age:'adult',  expression:'neutral', model:'man',           category:'adultMale' } },
   { name: 'Ada',  params: { skin:'deep',   hairStyle:'bun',   hairColor:'black',  top:'green',  bottom:'maroon',  shoes:'black', body:'slim',   age:'adult',  expression:'happy',   model:'woman',         category:'adultFemale' } },
   { name: 'Sam',  params: { skin:'light',  hairStyle:'short', hairColor:'gray',   top:'teal',   bottom:'brown',   shoes:'black', body:'chubby', age:'senior', expression:'happy',   model:'elderlyMan',    category:'maleSenior' } },

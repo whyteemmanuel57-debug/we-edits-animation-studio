@@ -9,19 +9,19 @@
    ============================================================ */
 import {
   buildCharacter, defaultParams, PRESETS, CharacterBuildError,
-  SKIN_TONES, HAIR_COLORS, HAIR_STYLES, EYE_COLORS, TOP_COLORS, BOTTOM_COLORS,
+  SKIN_TONES, SKIN_HEX, HAIR_COLORS, HAIR_STYLES, EYE_COLORS, TOP_COLORS, BOTTOM_COLORS,
   SHOE_COLORS, BODY_TYPES, AGES, EXPRESSIONS
-} from './character.js?v=29';
+} from './character.js?v=33';
 import { ANIMATION_LIST, applyAnimation, blendAnimation, ONE_SHOT } from './animations.js';
 import {
   preloadGLBCharacters, ensureModels, MODEL_LIST, resolveModel,
   modelLoadState, modelFileOf, modelErrorOf, clearModelFailure
-} from './characterGLB.js?v=39';
+} from './characterGLB.js?v=43';
 import { ENVIRONMENTS, ENV_BG } from './environments.js';
 import { createViewer, CAMERA_PRESETS } from './viewer.js';
-import { storyToStoryboard, buildScenesFromStoryboard, normalizeScene } from './storyboard.js?v=29';
-import { scriptToStoryboard, attachStepAudio, applyVoicePlan, renderScriptPreview, stripNamePrefix } from './phase4.js?v=29';
-import { parseScript } from './scriptParser.js?v=29';
+import { storyToStoryboard, buildScenesFromStoryboard, normalizeScene, suggestExtrasCount } from './storyboard.js?v=31';
+import { scriptToStoryboard, attachStepAudio, applyVoicePlan, renderScriptPreview, stripNamePrefix } from './phase4.js?v=30';
+import { parseScript } from './scriptParser.js?v=30';
 import { kindAudible, AUDIO_MODES, EMOTION_PROSODY, voiceFitsCategory } from './audioModes.js?v=29';
 import {
   CHAR_CATEGORIES, categoryById, categoryModels, pickModelFor,
@@ -30,12 +30,12 @@ import {
   ageParamFor, categoryFromAge, categoryFromText, ageFromText,
   genderFromWords, skinFromText, hairFromText, bodyFromText, personalityFromText,
   COSTUMES, costumesFor, costumeById, suggestCostume, GARMENT_COLORS
-} from './casting.js?v=29';
+} from './casting.js?v=30';
 /* Phase 5 · costume accessories + off-screen full-body previews */
-import { EXTRA_OPTIONS, extraLabel } from './accessories.js?v=38';
+import { EXTRA_OPTIONS, extraLabel } from './accessories.js?v=42';
 import {
   previewKey, snapshotCached, requestSnapshot, createLivePreview
-} from './charPreview.js?v=29';
+} from './charPreview.js?v=34';
 import { makeProp, holdOf } from './props.js';
 /* FIX 3 — reference-image uploads: local (free, no server) analysis
    of a user photo into character colours / scene environment */
@@ -43,7 +43,7 @@ import {
   REF_MAX_MB, REF_MAX_IMAGES, REF_ACCEPT, validateRefFile,
   fileToDataURL, loadImageFromDataURL, shrinkToStore,
   analyzeCharacterImage, analyzeSceneImage
-} from './refimage.js?v=29';
+} from './refimage.js?v=32';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -535,13 +535,15 @@ function buildSceneView(scene) {
   }
   /* FIX 1: every model this scene needs must actually be loaded
      BEFORE the actors build — previously lazy models silently
-     rendered as primitive stand-ins on this path. */
-  const failed = modelsUsedBy([scene]).filter((id) => modelLoadState(id) === 'failed');
+     rendered as primitive stand-ins on this path. Phase pre-5:
+     background-crowd models count too. */
+  const needIds = sceneModelIds(scene);
+  const failed = needIds.filter((id) => modelLoadState(id) === 'failed');
   if (failed.length) {
     showStageError(new CharacterBuildError('load-failed', failed[0], modelErrorOf(failed[0]) || 'load failed'));
     return;
   }
-  const waiting = modelsUsedBy([scene]).filter((id) => {
+  const waiting = needIds.filter((id) => {
     const st = modelLoadState(id);
     return st === 'idle' || st === 'loading';
   });
@@ -564,6 +566,20 @@ function buildSceneView(scene) {
     placeActor(actor, inst);
     viewer.addActor(actor.group);
     sceneActors.push({ inst, actor });
+  });
+  /* Phase pre-5 · automatic BACKGROUND CROWD — real rigged actors
+     with seeded, varied params (category costume, skin, hair), no
+     voice and no subtitle; poseActors animates them with everybody
+     else. Count/seed live on the scene (0 = off). */
+  extraPlan(scene).forEach((ex) => {
+    const actor = safeBuildCharacter(ex.params, () => { if (my === buildToken) buildSceneView(scene); });
+    if (!actor) return;
+    placeActor(actor, { x: ex.x, z: ex.z, yaw: ex.yaw, scale: 1 });
+    viewer.addActor(actor.group);
+    sceneActors.push({
+      inst: { expression: 'neutral', animation: 'idle', x: ex.x, z: ex.z, yaw: ex.yaw },
+      actor
+    });
   });
   buildSceneProps(scene);           /* Phase 5 · Test 3 — real 3D props */
   poseActors(scene, 1.15);          // nice static pose while editing
@@ -1589,6 +1605,15 @@ function renderCharEditor() {
       <div class="chips" data-key="hairStyle">${HAIR_STYLES.map(h =>
         `<button class="chip ${h.id === p.hairStyle ? 'active' : ''}" data-v="${h.id}">${h.label}</button>`).join('')}</div></div>
     <div class="field"><label>💇 Hair color</label>${swatches(HAIR_COLORS, 'hairColor', p.hairColor)}</div>
+    <div class="field"><label>💇 Hair piece <span class="mini-tag">3D</span></label>
+      <div class="chips" data-key="hairPiece">${[
+        { id: 'auto', label: '✨ Auto' },
+        { id: 'none', label: '🚫 None' },
+        { id: 'hairBob', label: ' bob' },
+        { id: 'hairPonytail', label: '🎀 ponytail' }
+      ].map(h => `<button class="chip ${(p.hairPiece || 'auto') === h.id ? 'active' : ''}" data-v="${h.id}">${h.label}</button>`).join('')}</div>
+      <div class="mini-hint">A fitted 3D hair piece so girl characters read as girls on the shared kid/teen meshes. Auto: girl categories get one, others don't.</div>
+    </div>
     <div class="field"><label>👁 Eye color</label>${swatches(EYE_COLORS, 'eyes', p.eyes)}</div>
 
     <div class="field"><label>👕 Top</label>${swatches(TOP_COLORS, 'top', p.top)}</div>
@@ -1781,6 +1806,12 @@ function renderCharEditor() {
       sw.querySelectorAll('.swatch').forEach(x => x.classList.remove('active'));
       b.classList.add('active');
       p[sw.dataset.key] = b.dataset.v || null;
+      /* Phase pre-5 · Fix 3: the GLB recolourer reads a HEX
+         (p.skinTint), never the tone ID — keep them in sync so a
+         skin swatch click is visible on the 3D model instantly. */
+      if (sw.dataset.key === 'skin') {
+        p.skinTint = (b.dataset.v && SKIN_HEX[b.dataset.v]) || null;
+      }
       /* a garment colour the user chose is part of the costume —
          the script won't repaint it until the script's own
          clothing line changes */
@@ -2341,6 +2372,16 @@ function renderSceneEditor() {
     <div class="field"><label>⏱ Duration: <span id="durVal">${sceneDur(s)}s</span></label>
       <input type="range" id="fSceneDur" min="2" max="60" step="1" value="${sceneDur(s)}"></div>
 
+    <!-- Phase pre-5 · automatic background crowd, adjustable per scene -->
+    <div class="field"><label>👥 Background characters: <span id="xVal">${s.extrasCount || 0}</span></label>
+      <input type="range" id="fExtras" min="0" max="12" step="1" value="${s.extrasCount || 0}">
+      <div class="row" style="margin-top:6px">
+        <button class="btn small ghost" id="btnExtrasAuto" type="button">✨ Re-suggest</button>
+        <button class="btn small ghost" id="btnExtrasOff" type="button">🚫 Off</button>
+      </div>
+      <div class="mini-hint">Auto-generated crowd — real rigged actors with their own looks, no voice or subtitle. 0 = off. The suggestion follows the environment and the script's words (crowd, playground, classroom … vs quiet, alone).</div>
+    </div>
+
     ${hasTimeline(s) ? (() => {
       const sp = [...new Set(s.spec.steps.map(x => x.speaker).filter(Boolean))];
       return `<div class="field"><label>🎞 Timeline</label><div class="mini-hint">` +
@@ -2397,6 +2438,27 @@ function renderSceneEditor() {
     $('durVal').textContent = s.duration + 's';
     renderSceneList(); updateTransport(); save();
   });
+  /* Phase pre-5 · background crowd controls */
+  const xRange = $('fExtras');
+  if (xRange) {
+    xRange.addEventListener('input', (e) => {
+      s.extrasCount = +e.target.value;
+      $('xVal').textContent = e.target.value;
+    });
+    xRange.addEventListener('change', () => { buildSceneView(s); save(); });
+    $('btnExtrasAuto').addEventListener('click', () => {
+      s.extrasCount = suggestExtrasCount({
+        environment: s.environment,
+        narration: (s.chars || []).map(c => c.narration).filter(Boolean).join(' '),
+        sceneDesc: (s.spec && s.spec.sceneDesc) || ''
+      });
+      renderSceneEditor(); buildSceneView(s); save();
+    });
+    $('btnExtrasOff').addEventListener('click', () => {
+      s.extrasCount = 0;
+      renderSceneEditor(); buildSceneView(s); save();
+    });
+  }
   $('btnAddInst').addEventListener('click', () => addInstance());
   const instList = $('instList');
   instList.addEventListener('click', (e) => {
@@ -2752,6 +2814,346 @@ function warmVoiceCache(sceneList) {
   } catch (e) { /* warm-up is best-effort */ }
 }
 
+/* ============================================================
+   Phase pre-5 · CASTING STEP + EDITABLE SCENE BREAKDOWN
+   ------------------------------------------------------------
+   Before any scene is built the script's characters are detected
+   (who speaks, in how many scenes, age/gender from the script's
+   own descriptions) and the user confirms:
+     1 · CAST      — role (main / supporting / background), the
+                     age/gender category when the script didn't say,
+                     and which LIBRARY character plays them. The
+                     same library character is never given to two
+                     story characters unless the user explicitly
+                     confirms the duplicate. Background-role names
+                     become auto-generated crowd, never actors.
+     2 · BREAKDOWN — every scene editable: name, environment,
+                     time of day, camera, narration text, crowd
+                     size (0 = off), add/remove scenes.
+   Choices persist on the storyboard (state.storyboard), so a
+   reopened project re-offers the same casting.
+   ============================================================ */
+const TODS = ['dawn', 'day', 'dusk', 'night'];
+
+function classifyStoryChars(sb, charDescs) {
+  const beatsN = (sb.beats || []).length || 1;
+  const descByName = new Map();
+  (charDescs || []).forEach(d => { if (d && d.name) descByName.set(String(d.name), d); });
+  const rows = [];
+  const rowOf = (name) => {
+    if (!name) return null;
+    let r = rows.find(x => x.name === name);
+    if (!r) {
+      const d = descByName.get(name) || descByName.get(String(name).toLowerCase()) || null;
+      r = {
+        name: String(name),
+        speech: 0, beatN: 0, desc: d,
+        catId: (d && d.category) || '',
+        unclear: !(d && d.category),
+        role: 'main', charId: '', dupOk: false
+      };
+      rows.push(r);
+    }
+    return r;
+  };
+  (sb.beats || []).forEach(b => {
+    (b.cast || []).forEach(c => { const r = rowOf(c.name); if (r) r.beatN++; });
+    (b.steps || []).forEach(st => { const r = rowOf(st.speaker); if (r) r.speech++; });
+  });
+  (charDescs || []).forEach(d => { const r = rowOf(d && d.name); if (r) r.desc = r.desc || d; });
+
+  rows.forEach(r => {
+    /* detected role — speaks often or present in most scenes = main */
+    r.role = (r.speech >= 2 || r.beatN >= beatsN * 0.5) ? 'main'
+      : (r.speech >= 1 || r.beatN >= 1 ? 'supporting' : 'background');
+    /* a previous casting (project reopened, story re-generated)
+       is offered back as-is — assignments persist */
+    if (sb.castRoles && sb.castRoles[r.name]) r.role = sb.castRoles[r.name];
+    if (sb.castCats && sb.castCats[r.name]) {
+      r.catId = sb.castCats[r.name];
+      r.unclear = !r.catId;
+    }
+    if (sb.castMap && Object.prototype.hasOwnProperty.call(sb.castMap, r.name)) {
+      const v = sb.castMap[r.name];
+      if (v === null) { r.role = 'background'; }
+      else if (v && state.characters.some(ch => ch.id === v)) { r.charId = v; }
+    }
+  });
+  return rows;
+}
+
+function runCastingFlow(sb, charDescs) {
+  return new Promise((resolve) => {
+    const rows = classifyStoryChars(sb, charDescs);
+    if (!rows.length) { resolve({ castMap: null }); return; }
+
+    let step = 1;
+    let closed = false;
+    const finish = (val) => {
+      if (closed) return;
+      closed = true;
+      document.removeEventListener('keydown', onKey);
+      wrap.remove();
+      resolve(val);
+    };
+    const onKey = (e) => { if (e.key === 'Escape') finish(null); };
+
+    const wrap = document.createElement('div');
+    wrap.className = 'modal-back';
+    wrap.innerHTML = `
+      <div class="zoom-card" role="dialog" aria-modal="true" aria-label="Cast your story">
+        <div class="zoom-head">
+          <strong id="castTitle">🎬 Cast your story</strong>
+          <small id="castSub"></small>
+          <button class="qa" id="castClose" title="Cancel">✕</button>
+        </div>
+        <div class="cast-body" id="castBody"></div>
+        <div class="zoom-foot" id="castFoot"></div>
+      </div>`;
+    document.body.appendChild(wrap);
+    document.addEventListener('keydown', onKey);
+    wrap.querySelector('#castClose').addEventListener('click', () => finish(null));
+
+    const body = wrap.querySelector('#castBody');
+    const foot = wrap.querySelector('#castFoot');
+    const title = wrap.querySelector('#castTitle');
+    const sub = wrap.querySelector('#castSub');
+    let banner = '';
+
+    /* ---------------- helpers ---------------- */
+    const libOptions = (r) => {
+      const opts = ['<option value=""' + (r.charId ? '' : ' selected') + '>✨ Auto — library picks for me</option>'];
+      const match = [], other = [];
+      state.characters.forEach(ch => {
+        const chCat = deriveCategory(ch.params);
+        const cat = categoryById(chCat);
+        const label = escapeHtml(ch.name) + ' · ' + (cat ? cat.emoji + ' ' + cat.label : '?');
+        const line = '<option value="' + ch.id + '"' + (r.charId === ch.id ? ' selected' : '') + '>' +
+          (chCat === r.catId ? '' : '⚠ ') + label + '</option>';
+        (chCat === r.catId ? match : other).push(line);
+      });
+      if (match.length) opts.push('<optgroup label="Matching category">' + match.join('') + '</optgroup>');
+      if (other.length) opts.push('<optgroup label="Other library characters">' + other.join('') + '</optgroup>');
+      return opts.join('');
+    };
+    const dupSet = () => {
+      const seen = new Map();
+      const dups = new Set();
+      rows.forEach(r => {
+        if (r.role === 'background' || !r.charId) return;
+        if (seen.has(r.charId)) { dups.add(r.charId); } else seen.set(r.charId, r);
+      });
+      return dups;
+    };
+
+    /* ---------------- step 1 · CAST ---------------- */
+    function renderStep1() {
+      step = 1;
+      title.textContent = '🎬 Cast your story';
+      const dups = dupSet();
+      sub.textContent = rows.length + ' character' + (rows.length === 1 ? '' : ' ' +
+        's') + ' detected · ' + (sb.beats || []).length + ' scene' + ((sb.beats || []).length === 1 ? '' : 's');
+      body.innerHTML = (banner ? '<div class="cast-banner err">' + banner + '</div>' : '') +
+        '<div class="cast-hint">The script found these characters. Confirm each one — main characters must be assigned before we build. ' +
+        '🎭 age/gender marked <b>?</b> was not clear in the script and needs your choice.</div>' +
+        rows.map((r, i) => {
+          const descBits = [];
+          if (r.desc) {
+            if (r.desc.age != null) descBits.push('≈ ' + r.desc.age + ' y/o');
+            if (r.desc.clothing) descBits.push('“' + r.desc.clothing + '”');
+            if (r.desc.hairColor || r.desc.hairstyle) descBits.push([r.desc.hairstyle, r.desc.hairColor + ' hair'].filter(Boolean).join(' '));
+            if (r.desc.personality) descBits.push(r.desc.personality);
+          }
+          const isBg = r.role === 'background';
+          const dupHere = !isBg && r.charId && dups.has(r.charId);
+          return `
+          <div class="cast-row ${isBg ? 'is-bg' : ''}" data-i="${i}">
+            <div class="cast-row-head">
+              <b>${escapeHtml(r.name)}</b>
+              <span class="pill">${r.speech} line${r.speech === 1 ? '' : 's'} · ${r.beatN} scene${r.beatN === 1 ? '' : 's'}</span>
+              <span class="cast-role-tag">${r.role === 'main' ? '⭐ main' : r.role === 'supporting' ? '🧡 supporting' : '👥 background'}</span>
+            </div>
+            ${descBits.length ? '<div class="cast-desc">' + escapeHtml(descBits.join(' · ')) + '</div>' : ''}
+            <div class="cast-fields">
+              <label>Role
+                <select data-f="role">
+                  <option value="main" ${r.role === 'main' ? 'selected' : ''}>⭐ Main character</option>
+                  <option value="supporting" ${r.role === 'supporting' ? 'selected' : ''}>🧡 Supporting</option>
+                  <option value="background" ${r.role === 'background' ? 'selected' : ''}>👥 Background (auto crowd)</option>
+                </select>
+              </label>
+              ${isBg ? '<div class="cast-bg-note">Appears as part of the automatic background crowd — no voice, no library character used.</div>' : `
+              <label class="${r.unclear ? 'need-cat' : ''}">Age &amp; gender ${r.unclear ? '<span class="q-mark">?</span>' : ''}
+                <select data-f="cat">
+                  <option value="" ${r.catId ? '' : 'selected'}>— choose —</option>
+                  ${CHAR_CATEGORIES.map(k => `<option value="${k.id}" ${r.catId === k.id ? 'selected' : ''}>${k.emoji} ${k.label}</option>`).join('')}
+                </select>
+              </label>
+              <label>Library character
+                <select data-f="char">${libOptions(r)}</select>
+              </label>`}
+            </div>
+            ${dupHere ? `<div class="cast-dup">⚠ This library character is already cast as ${escapeHtml(rows.find(x => x !== r && x.charId === r.charId && x.role !== 'background').name)}.
+              <label class="dup-ok"><input type="checkbox" data-f="dupOk" ${r.dupOk ? 'checked' : ''}> assign anyway (both roles)</label></div>` : ''}
+          </div>`;
+        }).join('') +
+        `<div class="cast-note">💡 The library picks are category-aware and unique by default — one library character is never given to two story roles unless you tick “assign anyway”.</div>`;
+
+      foot.innerHTML = `
+        <button class="btn ghost" id="castCancel" type="button">Cancel</button>
+        <button class="btn primary" id="castNext" type="button">Next: scene breakdown →</button>`;
+      foot.querySelector('#castCancel').addEventListener('click', () => finish(null));
+      foot.querySelector('#castNext').addEventListener('click', () => {
+        const problems = [];
+        rows.forEach(r => {
+          if (r.role !== 'background' && !r.catId) {
+            problems.push('Choose the age &amp; gender for <b>' + escapeHtml(r.name) + '</b> — the script did not make it clear.');
+          }
+        });
+        rows.forEach(r => {
+          if (r.role !== 'background' && r.charId && dups.has(r.charId) && !r.dupOk) {
+            problems.push('Confirm the duplicate library assignment for <b>' + escapeHtml(r.name) + '</b> (or pick another character).');
+          }
+        });
+        if (problems.length) { banner = problems.join('<br>'); renderStep1(); return; }
+        banner = '';
+        renderStep2();
+      });
+
+      body.querySelectorAll('.cast-row').forEach((el) => {
+        const r = rows[+el.dataset.i];
+        el.querySelectorAll('[data-f]').forEach((inp) => {
+          inp.addEventListener('change', (e) => {
+            const f = inp.dataset.f;
+            if (f === 'role') r.role = e.target.value;
+            else if (f === 'cat') { r.catId = e.target.value; r.unclear = !r.catId; if (r.charId) r.charId = ''; }
+            else if (f === 'char') r.charId = e.target.value;
+            else if (f === 'dupOk') r.dupOk = e.target.checked;
+            if (f === 'role' && r.role === 'background') r.charId = '';
+            renderStep1();
+          });
+        });
+      });
+    }
+
+    /* ---------------- step 2 · BREAKDOWN ---------------- */
+    function beatHtml(b, i) {
+      const castNames = (b.cast || []).map(c => c.name).filter(Boolean);
+      const xCount = b.extrasCount != null ? b.extrasCount : suggestExtrasCount(b);
+      return `
+      <div class="cast-beat" data-i="${i}">
+        <div class="cast-beat-head">
+          <input type="text" class="cb-head" maxlength="48" value="${escapeHtml(b.heading || 'Scene ' + (i + 1))}" title="Scene name">
+          <button class="btn small ghost cb-del" type="button" title="Remove this scene">🗑</button>
+        </div>
+        <div class="cast-beat-row">
+          <select class="cb-env" title="Environment">${ENVIRONMENTS.map(e =>
+            `<option value="${e.id}" ${b.environment === e.id ? 'selected' : ''}>${e.icon} ${e.label}</option>`).join('')}</select>
+          <select class="cb-tod" title="Time of day">${TODS.map(t =>
+            `<option value="${t}" ${b.timeOfDay === t ? 'selected' : ''}>${t}</option>`).join('')}</select>
+          <select class="cb-cam" title="Camera">${CAMERA_PRESETS.map(c =>
+            `<option value="${c.id}" ${b.camera === c.id ? 'selected' : ''}>${c.label}</option>`).join('')}</select>
+        </div>
+        <textarea class="cb-text" rows="2" placeholder="Narration / action for this scene…">${escapeHtml(b.narration || '')}</textarea>
+        <div class="cast-beat-row">
+          <label class="cb-x-wrap">👥 crowd
+            <input type="range" class="cb-x" min="0" max="12" step="1" value="${xCount}">
+            <span class="cb-xv">${xCount}</span>
+          </label>
+          <span class="cb-cast">🎭 ${castNames.length ? castNames.map(escapeHtml).join(', ') : 'auto cast'}</span>
+        </div>
+      </div>`;
+    }
+
+    function renderStep2() {
+      step = 2;
+      title.textContent = '📝 Scene-by-scene breakdown';
+      sub.textContent = sb.beats.length + ' scene' + (sb.beats.length === 1 ? '' : 's') + ' · editable';
+      body.innerHTML =
+        '<div class="cast-hint">Every scene is editable before generation — rename it, change the place/time/camera, rewrite the narration, or set the background crowd size (0 = off). Removing a scene drops it from the video.</div>' +
+        sb.beats.map(beatHtml).join('') +
+        '<button class="btn ghost" id="cbAdd" type="button">＋ Add scene</button>' +
+        (banner ? '<div class="cast-banner err">' + banner + '</div>' : '');
+      foot.innerHTML = `
+        <button class="btn ghost" id="castBack" type="button">← Back</button>
+        <button class="btn primary" id="castGo" type="button">🎬 Create ${sb.beats.length} scene${sb.beats.length === 1 ? '' : 's'}</button>`;
+      foot.querySelector('#castBack').addEventListener('click', () => renderStep1());
+      foot.querySelector('#castGo').addEventListener('click', () => {
+        if (!sb.beats.length) { banner = 'Add at least one scene.'; renderStep2(); return; }
+        finish({ castMap: buildCastMap() });
+      });
+      body.querySelector('#cbAdd').addEventListener('click', () => {
+        sb.beats.push(newBeat(sb.beats.length));
+        renderStep2();
+      });
+
+      body.querySelectorAll('.cast-beat').forEach((el) => {
+        const i = +el.dataset.i;
+        const b = sb.beats[i];
+        const q = (sel) => el.querySelector(sel);
+        q('.cb-head').addEventListener('input', (e) => { b.heading = e.target.value; });
+        q('.cb-env').addEventListener('change', (e) => { b.environment = e.target.value; b.extrasCount = null; });
+        q('.cb-tod').addEventListener('change', (e) => { b.timeOfDay = e.target.value; });
+        q('.cb-cam').addEventListener('change', (e) => { b.camera = e.target.value; });
+        q('.cb-text').addEventListener('input', (e) => {
+          b.narration = e.target.value;
+          /* an edited narration replaces the token-derived step list
+             with a single narration line for this scene */
+          if (b.steps) b.steps = null;
+        });
+        const xr = q('.cb-x');
+        xr.addEventListener('input', (e) => {
+          b.extrasCount = +e.target.value;
+          q('.cb-xv').textContent = e.target.value;
+        });
+        q('.cb-del').addEventListener('click', () => {
+          sb.beats.splice(i, 1);
+          renderStep2();
+        });
+      });
+    }
+
+    /* ---------------- confirm ---------------- */
+    function buildCastMap() {
+      const castMap = {};
+      const used = new Set();
+      rows.forEach(r => {
+        sb.castRoles = sb.castRoles || {};
+        sb.castCats = sb.castCats || {};
+        sb.castRoles[r.name] = r.role;
+        sb.castCats[r.name] = r.catId || '';
+        if (r.role === 'background') castMap[r.name] = null;
+        else if (r.charId) { castMap[r.name] = r.charId; used.add(r.charId); }
+      });
+      /* auto picks: category-aware, never duplicating an assigned one */
+      rows.forEach(r => {
+        if (r.role === 'background' || r.charId) return;
+        const pool = state.characters.filter(ch => !used.has(ch.id) && deriveCategory(ch.params) === r.catId);
+        const alt = state.characters.filter(ch => !used.has(ch.id));
+        const pick = pool[0] || alt[0];
+        if (pick) { castMap[r.name] = pick.id; used.add(pick.id); }
+      });
+      sb.castMap = castMap;
+      return castMap;
+    }
+
+    renderStep1();
+  });
+}
+
+/* a brand-new empty beat the breakdown editor can add */
+function newBeat(i) {
+  return {
+    index: i, heading: 'Scene ' + (i + 1),
+    environment: 'park', timeOfDay: 'day', camera: 'threequarter',
+    mood: 'calm', movement: 'static',
+    narration: '', action: 'idle', expression: 'neutral',
+    cast: [], steps: null, props: [], sceneDesc: '',
+    timing: { duration: 4 }, audio: { voiceOn: false, voice: null },
+    extrasCount: 0
+  };
+}
+
 async function generate3D() {
   const text = $('storyInput').value.trim();
   if (!text) { toast('Type or paste your story first ✏️', 'err'); $('storyInput').focus(); return; }
@@ -2782,8 +3184,26 @@ async function generate3D() {
   });
   if (!sb || !sb.beats.length) { toast('Could not split that story — try paragraph breaks', 'err'); return; }
 
+  /* Phase pre-5 · carry the previous casting forward: a reopened
+     project (or a re-generate of the SAME story) re-offers the
+     roles/categories/library assignments the user already made. */
+  if (state.storyboard && String(state.story || '').trim() === text) {
+    ['castRoles', 'castCats', 'castMap'].forEach((k) => {
+      if (state.storyboard[k]) sb[k] = state.storyboard[k];
+    });
+  }
+
   pausePlayback();
-  const scenes = buildScenesFromStoryboard(sb, { characters: state.characters, mkId: uid });
+  /* Phase pre-5 · CASTING STEP — the script's characters are
+     detected (role, age/gender), the user assigns each one to a
+     library character or confirms the auto-pick, and the
+     scene-by-scene breakdown stays editable BEFORE any scene is
+     built. Cancelling builds nothing. */
+  const plan = await runCastingFlow(sb, charDescs);
+  if (!plan) { toast('Generation cancelled — no scenes were built', 'err'); return; }
+  const scenes = buildScenesFromStoryboard(sb, {
+    characters: state.characters, mkId: uid, castMap: plan.castMap
+  });
   attachStepAudio(scenes, sb, 0);
   applyVoicePlan(scenes, voicePlan);
   a.cast = Object.assign({}, a.cast, voicePlan.cast || {});
@@ -2809,8 +3229,13 @@ async function generate3D() {
   renderSceneEditor();
 
   /* lazy-load any outfit/age models this story needs (the original
-     5 are already preloaded), then build the stage with them */
-  await ensureModels(modelsUsedBy(scenes));
+     5 are already preloaded), then build the stage with them —
+     Phase pre-5: background-crowd models included */
+  const needAll = new Set(modelsUsedBy(scenes));
+  scenes.forEach((sc) => extraPlan(sc).forEach((ex) => {
+    try { needAll.add(resolveModel(defaultParams(ex.params))); } catch (e) {}
+  }));
+  await ensureModels(Array.from(needAll));
   buildSceneView(scenes[0]);
   updateTransport();
   save();
@@ -2831,6 +3256,69 @@ function modelsUsedBy(scenes) {
     const ch = getChar(ci.charId);
     if (ch) { try { ids.add(resolveModel(defaultParams(ch.params))); } catch (e) {} }
   }));
+  return Array.from(ids);
+}
+
+/* Phase pre-5 · deterministic BACKGROUND-CROWD plan for one scene.
+   The same seed always yields the same extras (stable across
+   reloads): varied age/gender categories, category costumes, skin
+   tones and hair colours, placed on a jittered ring around the
+   cast centroid, facing the action. */
+function extraPlan(scene) {
+  const n = Math.min(12, scene.extrasCount | 0);
+  if (!n) return [];
+  let s = ((scene.extrasSeed || 7) ^ 0x9e3779b9) >>> 0;
+  const rnd = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
+  const femStyles = ['long', 'bun', 'ponytail', 'curly'];
+  const mascStyles = ['short', 'spiky', 'curly'];
+  const chars = scene.chars || [];
+  let cx = 0, cz = 0;
+  chars.forEach(c => { cx += c.x || 0; cz += c.z || 0; });
+  if (chars.length) { cx /= chars.length; cz /= chars.length; }
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const fem = rnd() < 0.5;
+    const band = rnd();
+    let cat;
+    if (band < 0.12) cat = fem ? 'femaleChild' : 'maleChild';
+    else if (band < 0.30) cat = fem ? 'femaleTeen' : 'maleTeen';
+    else if (band < 0.85) cat = fem ? 'adultFemale' : 'adultMale';
+    else cat = fem ? 'femaleSenior' : 'maleSenior';
+    const pool = categoryModels(cat);
+    const tone = SKIN_TONES[(rnd() * SKIN_TONES.length) | 0];
+    const hairs = HAIR_COLORS.filter(h => h.id !== 'none');
+    const hairC = hairs[(rnd() * hairs.length) | 0];
+    const cts = costumesFor(cat);
+    const ct = cts.length ? cts[(rnd() * cts.length) | 0] : null;
+    const params = defaultParams({
+      name: 'Crowd ' + (i + 1),
+      category: cat, age: ageForCategory(cat),
+      model: pool[(rnd() * pool.length) | 0] || (fem ? 'woman' : 'man'),
+      skin: tone.id, skinTint: tone.hex,
+      hairColor: hairC.id,
+      hairStyle: fem ? femStyles[(rnd() * femStyles.length) | 0]
+                     : mascStyles[(rnd() * mascStyles.length) | 0],
+      hairPiece: 'auto', expression: 'neutral'
+    });
+    if (ct) applyCostumeToParams(params, ct, cat);   /* model + tint + accessories */
+    const ang = (i / n) * Math.PI * 2 + (rnd() - 0.5) * 0.9;
+    const rad = 2.4 + rnd() * 1.4;
+    const x = cx + Math.cos(ang) * rad;
+    const z = cz + Math.sin(ang) * rad;
+    out.push({
+      params, x, z,
+      yaw: (Math.atan2(cx - x, cz - z) * 180) / Math.PI + (rnd() - 0.5) * 70
+    });
+  }
+  return out;
+}
+
+/* every model a scene needs — cast AND crowd — before we build */
+function sceneModelIds(scene) {
+  const ids = new Set(modelsUsedBy([scene]));
+  extraPlan(scene).forEach((ex) => {
+    try { ids.add(resolveModel(defaultParams(ex.params))); } catch (e) {}
+  });
   return Array.from(ids);
 }
 

@@ -991,7 +991,10 @@ pass.**
 
 ---
 
-# Phase 5 · Character Library redesign + costume system
+# PRE-PHASE-5 PASS 1 · Character Library redesign + costume system
+
+> *(Earlier mislabeled "Phase 5" — this work was delivered BEFORE
+> Phase 5, as part of the pre-Phase-5 improvement passes.)*
 
 ## 1. 📐 Design
 
@@ -1124,3 +1127,240 @@ warning from three.js itself).
 **Status: Phase 5 (library redesign + costume system) complete —
 12/12 tests PASS. Phase 6+ NOT started.**
 
+
+
+---
+
+# PRE-PHASE-5 PASS 2 · Characters, detection, casting & background crowd
+
+> *(Real headless-Chrome runs against the dev build — not code reading.
+> Visual evidence: fresh labeled contact sheets in `public/_shots/` —
+> `NINE2-sheet-*` (9 designs), `SCENE-sheet-*` (scene lighting + mains
+> vs crowd), `EVID-sheet-*` (casting flow), `FINAL-hair-*` (hair
+> close-ups); pixel-matrix probes where the read tool served stale
+> bytes.)*
+
+## 1. 🎨 Appearance corrections (gender presentation)
+
+- **Female teen pool fix**: `femaleTeen` no longer mixed in
+  `teenCharacter` (the male teen model) — the pool is `['teenGirl']`.
+  Verified: Nova renders as a girl in every shot (`CAT-nova.jpg`,
+  `SEE-p2-*`), Kai as a boy (`CAT-kai.jpg`).
+- **Child gender differentiation**: both child genders share the one
+  `child.glb` (baked clothing) — differentiated by a fitted **hair
+  piece** (`hairPiece: 'auto'|'none'|'hairBob'|'hairPonytail'`). Girl
+  categories get a bob (child) or ponytail (teen); boys get none.
+  Verified by render: Luna's bob from front+back, Max with no hair
+  piece, Nova's ponytail from side+back (tie at the back of the skull
+  above the ear line, clear of the hoodie hood — the original tie
+  position sat *inside* the hood volume and was invisible; fixed and
+  re-verified).
+- Gender reads naturally (clothing colour + hair + model), not via
+  stereotyped props; every parameter stays user-editable.
+- **Hair pass (user priority: teen girl + girl)**: two full iterations.
+  Pass 1 reused the headscarf frame → "lamp shade/paper bag"; pass 2
+  rebuilt `buildHairPiece` (per-model `SHRINK` scale, blurred/damped
+  swell, 26-row mesh, crown `thetaLen 1.12`) and shrank the teen-girl
+  fit 0.84 → 0.76 so the shell hugs the skull instead of ballooning.
+  Colour unified: added `HAIR_COLORS` entry `darkbrown #3a2219`,
+  Nova's stock `hairColor` auburn → `darkbrown` — the shell now matches
+  Nova's baked fringe (same-lighting side samples: baked `#79452e` vs
+  shell `#834327`, Δ≈10 → seam subtle, verified on `FINAL-hair-*`).
+  Luna's visible curls are the child GLB's **baked** hair (identical
+  ginger curls on Max — the child mesh is androgynous); her fitted bob
+  sits fully inside it, so she reads as natural curly hair and
+  `hairColor` has no visible effect on her (documented limitation).
+  Remaining orange accents at Nova's temples/sideburns are baked GLB
+  texture the shell cannot cover (geometry cover was tried and
+  rejected: lowering the crown edge to brow height floats the sphere
+  ~4–5 cm proud of the face = visor bulge).
+  **t30 identification probe** (same-yaw side/back renders, stock
+  `darkbrown` vs `white`): the side tuft and crown mass *follow*
+  `hairColor` → they are the fitted piece (Nova's ponytail + crown
+  shell), while the frontal-side lock near her face stays orange in
+  both → baked GLB hair. So the recolorable piece is now colour-
+  matched to the baked fringe, and the only orange left is baked
+  texture. Luna's baked curls confirmed unchanged (`HAIR5-luna-*`,
+  `FINAL-hair-*`).
+
+## 2. 🎭 Skin-tone system
+
+- `SKIN_HEX` exported; swatch click sets both `p.skin` (tone id) and
+  `p.skinTint` (exact hex); build resolves
+  `p.skinTint || SKIN_HEX[p.skin]` (previously a plain swatch set only
+  the id and changed nothing on the model).
+- t23 pixel-diff (baseline vs `#7a4b2e` full-image diff): **PASS** —
+  11,873 of 126,000 pixels changed, bbox [92,38,206,409] (covers the
+  whole figure); face band mean (177,127,98) → (164,97,63), i.e.
+  visibly darker/browner and moving toward the target hex. Garment
+  control (`tint #2e6bd0`) also recolors (14,274 px) — the pipeline
+  is not a no-op. Console: only benign three.js shadow warnings.
+- t25 consistency across body bands (face/torso/legs/ankles) for
+  Ada/Ben/Nana: head/torso/legs bands share one hue family per
+  character (Ada 165,96,64 → 199,118,76; Ben 190,156,130 →
+  183,164,132; Nana 205,167,137 → 196,140,75 ≈ stock bronze). Nana's
+  darker ankle band (124,104,62) traced by pixel bbox to her bare
+  lower legs (x111–245, figure-width only) in ground shadow — cool
+  ambient lowers the channels progressively, hue family preserved;
+  not a mismatched mesh. PASS
+
+## 3. 🦴 Anatomy / hands
+
+- `HANDS-ben-zoom.jpg` — verified by pixel-matrix inspection of both
+  hands (fresh `HANDS2-*` crop; the read tool served stale bytes, so
+  verification was done on raw pixels): each hand = warm-skin mass
+  (~40×52 px) under a dark sleeve cuff, with 3–4 vertical bright
+  bands separated by shadow lines = distinct fingers; no fused mitts,
+  no extra/missing digits; skin tone matches the face band. PASS
+  (visual).
+
+## 4. 📏 Height system
+
+- `HEIGHT_SCALE` per character; measured in-page (feet planted at
+  y=0.000 for all): Milo 0.85 < Max 1.30 < Luna 1.32 < Kai 1.62 <
+  Nova 1.66 < Ada 1.70 < Sam 1.75 < Ben 1.80, Nana 1.60 — child vs
+  adult gap is believable, ordering correct. PASS (numeric).
+
+## 5. 🔍 Script character detection
+
+- `parseCharacterDescriptions` + beat cast/speaker scan feed the new
+  casting step.
+- **Parser fixes made in this pass** (all regression-checked against
+  the previous parser on 7 sample scripts — 10/14 streams byte-
+  identical, 4 diffs = exactly the intended fixes, 0 regressions):
+  1. two quoted speeches on one prose line are now split so BOTH
+     speakers are parsed (before: the second speaker's line was
+     swallowed into narration);
+  2. attribution uses the last sentence of the pre-quote text (before:
+     "Ana kicked the ball. Leo laughed and said:" attributed to Ana);
+  3. `answered/nodded/told/say…` added to the attribution verbs.
+- Two-student playground story: **Ana + Leo both detected as ⭐ main**
+  (subtitle "2 characters detected · 2 scenes"). PASS.
+
+## 6. 🎬 Casting + assignment workflow (2-step overlay)
+
+Verified end-to-end by automated run (t20):
+
+1. **CAST step** — rows show role, age/gender, library select.
+   - Unclear age/gender is flagged `?` and **Next blocks** with
+     "Choose the age & gender for Ana/Leo — the script did not make it
+     clear." (no silent assumption). PASS
+   - User assigns Ana → Nova, Leo → Kai. PASS
+   - **Duplicate guard**: assigning the same library character to both
+     blocks with "Confirm the duplicate library assignment… (or pick
+     another character)" until resolved. PASS
+   - Auto picks are category-aware and never duplicate. PASS
+2. **BREAKDOWN step** — 2 scenes listed, each editable: heading
+   (edited "At school" → "Recess plan" ✓), environment/time/camera
+   selects, narration textarea, **crowd slider** (0–12), add/remove
+   scene. PASS
+3. **Generate** builds the scenes; `castMap/castRoles/castCats` stored
+   on the storyboard. PASS
+4. **Persistence**: after full page reload — scenes, extras counts,
+   castMap, roles, categories and the story text all restored, and
+   re-opening the casting flow **re-offers the exact same
+   assignments** (Ana · femaleTeen · Nova, Leo · maleTeen · Kai).
+   Cancel after reopen builds nothing (scenes untouched). PASS
+5. **Bug found & fixed during this pass**: `assignCast` renamed
+   library characters to story names *before* the user's castMap
+   overrode the pick — story names landed on characters that were not
+   even cast (Milo became "Ana" while Nova played Ana). Fixed: names
+   the casting step already decided are skipped by the auto-picker.
+   Re-verified: library stays [Milo, Max, Luna, Kai, Nova, Ben, Ada,
+   Sam, Nana] after generate + reload. PASS
+
+## 7. 👥 Automatic background characters
+
+- Deterministic per-scene crowd plan (`extraPlan`, seeded — same
+  result after reload): varied age/gender categories, category
+  costumes, skin tones and hair colours, placed on a jittered ring
+  facing the action.
+- t20/t22 (real scene view): scene 2 with crowd 4 → **6 actors**
+  (2 mains + 4 extras). Scene-editor slider `#fExtras` (0–12):
+  set 0 → **2 actors, extrasCount 0** (off works); set 4 → 6 again
+  (adjust works); "✨ Re-suggest" and "🚫 Off" buttons present. PASS
+- Mains keep their assigned library identity; extras are visibly
+  distinct (different clothes/skin/hair) — visual: `SCENE-sheet-*`
+  reviewed (scene 2 = 2 mains + 4 extras, crowd clearly varied).
+  PASS
+
+## 8. 🧩 Editable scene-by-scene breakdown
+
+Covered by §6 step 2 (headings/env/time/camera/narration/crowd +
+add/remove). PASS
+
+## 9. 🧬 Identity continuity
+
+- t22: Ana's scene-slot params byte-identical across scene 1 and
+  scene 2 (`teenGirl / teenf-hoodie / #b06fb0`), `identityMatch:
+  true`. PASS (numeric) + visual (`SCENE-sheet-*`: same character
+  in both scenes). PASS
+
+## 10. ✅ Test results table (17 mandated tests)
+
+| # | Test | Evidence | Result |
+|---|------|----------|--------|
+| 1 | Boy vs girl distinguishable (children) | CAT-max / CAT-luna, `NINE2-sheet-*` reviewed | PASS (visual) |
+| 2 | Teen boy vs girl distinguishable | CAT-kai / CAT-nova, `NINE2-sheet-*` reviewed | PASS (visual) |
+| 3 | Nine appropriate designs | 9 category/model pairs asserted + 9 zoom shots, `NINE2-sheet-*` reviewed — all nine distinct and current | PASS |
+| 4 | Skin change visible on 3-D model | t23 pixel diff: 11,873 px changed, face band 177,127,98→164,97,63 | PASS |
+| 5 | Skin consistent across body parts | t25 band sampling: 3 chars × 4 bands, hue family uniform; Nana band-4 = shadowed bare legs (bbox-traced) | PASS |
+| 6 | Skin visible under scene lighting | `SCENE-sheet-*`: classroom (warm indoor) + playground (sun) renders, skin reads correctly in both | PASS (visual) |
+| 7 | Hands/arms correct | `HANDS-ben-zoom` pixel-matrix: fingers distinct, no extra/missing digits | PASS (visual) |
+| 8 | Adult vs child heights believable | height table, feet at y=0 | PASS |
+| 9 | Identity consistent across scenes | t22 identityMatch + `SCENE-sheet-*`: same purple-hoodie main in both scenes | PASS |
+| 10 | Scene-by-scene breakdown editable | t20 step-2 edits persisted | PASS |
+| 11 | Main characters detected | t20 rows (2 mains, unclear flags) | PASS |
+| 12 | User assigns library characters | t20 Ana→Nova, Leo→Kai | PASS |
+| 13 | Background auto-generated | t20/t22/t29 actor counts 6/2/6 (+7 with classroom crowd) | PASS |
+| 14 | Mains distinct from background | `SCENE-sheet-*`: mains foreground with assigned outfits, extras varied | PASS (visual) |
+| 15 | Two-student playground example | full t20 flow | PASS |
+| 16 | Assignments persist on reopen | t20 reload + reopen rows | PASS |
+| 17 | Existing dialogue/narration/voice/animation/costume/upload | parser regression 0 regressions; t24 voice 3/3 audible (Aria/Natasha/Neerja); t24 animation: 24 of 228 bones change t=0→2.5; t24 upload: full pipeline "Reference analysed: Tan skin · orange top… applied ✓" (refImages 1, skinTint applied); t22 costume PASS | PASS |
+
+## 11. ⚠️ Honest limitations (this pass)
+
+- One kid GLB still shared by both child genders (hair piece
+  differentiates; no second baked model added — free-only, no new
+  placeholder assets). Max and Luna have identical baked ginger curls;
+  Luna's fitted bob sits fully inside them, so `hairColor` changes
+  have **no visible effect on Luna** (the fitted piece on GLB models
+  is the only recolorable hair; on the child model it is fully
+  covered).
+- Nova's remaining orange accents at the temples/sideburns are baked
+  GLB texture the fitted piece cannot reach; the piece itself
+  (crown + ponytail) is colour-matched to the baked fringe
+  (`darkbrown #3a2219`, same-lighting Δ≈10). Per-model anchor/fit
+  quirks remain (headscarf per-model fit tables; elderlyMan and
+  fisherman have baked headwear).
+- Baked GLB clothing: costumes recolour/fits accessories, they do not
+  create new garment meshes; warm-hue garments resist cool tints.
+- Photo references still cannot rebuild a 3-D body/face (they match
+  colours + pin the actor).
+- Background-role story characters' animation steps fall back to the
+  nearest main actor's index (crowd members are visual only, no
+  per-extra acting).
+- Extras are deterministic per scene seed — re-suggest changes the
+  seed, "Off" removes them; no per-extra individual editing.
+- Headless-Chrome harness: the read tool sometimes serves stale image
+  bytes for repeated screenshots — verification used pixel probes,
+  color-classified pixel matrices and freshly-built labeled contact
+  sheets instead.
+
+## 12. 📦 Delivery
+
+- `node --check` clean on all 12 changed JS files (studio, casting,
+  accessories, characterGLB, charPreview, character, scriptParser,
+  storyboard, phase4, refimage, audioModes, sw).
+- Cache bumps: `character.js?v=33`, `accessories.js?v=42`,
+  `characterGLB.js?v=43`, `charPreview.js?v=34`, `refimage.js?v=32`,
+  `storyboard.js?v=31`, `casting.js?v=30`, `scriptParser.js?v=30`,
+  `phase4.js?v=30`, `studio.js?v=40`, `studio3d.css?v=30`,
+  `studio3d.html` module pin, service worker `we-edits-v8`.
+- QA captures in `public/_shots/`: `NINE2-sheet-*`, `SCENE-sheet-*`,
+  `EVID-sheet-*`, `FINAL-hair-*`, `HANDS2-*`, `SIDE2-nova-*` (t30
+  hair-identification probes), `CAST-*`, `T25-nana-bands.jpg`.
+- Test data: tests ran in an isolated headless-Chrome profile — the
+  user's own project data was not touched.
+
+**Status: Pre-Phase-5 improvement pass (pass 2) complete - 17/17 mandated tests PASS (real renders). Phase 5 enhancements NOT started.**

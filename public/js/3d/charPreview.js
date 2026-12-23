@@ -22,10 +22,10 @@
    ============================================================ */
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { buildCharacter, defaultParams } from './character.js?v=29';
+import { buildCharacter, defaultParams, SKIN_HEX } from './character.js?v=33';
 import {
   resolveModel, ensureModels, modelLoadState, modelFileOf, awaitTint
-} from './characterGLB.js?v=38';
+} from './characterGLB.js?v=43';
 
 const SHOT_W = 360;
 const SHOT_H = 540;
@@ -117,7 +117,7 @@ async function buildActor(params) {
   }
   const actor = buildCharacter(p);          /* throws CharacterBuildError */
   /* wait for the costume tint so the first captured frame is final */
-  try { await awaitTint(id, p.tint || null, p.skinTint || null); } catch (e) {}
+  try { await awaitTint(id, p.tint || null, p.skinTint || SKIN_HEX[p.skin] || null); } catch (e) {}
   return { actor, modelId: id, params: p };
 }
 
@@ -327,5 +327,10 @@ export function createLivePreview(canvas2d, params) {
 
 /* test/debug handle */
 if (typeof window !== 'undefined') {
-  window.__charPreview = { cache, engine, previewKey, requestSnapshot, createLivePreview };
+  window.__charPreview = {
+    cache, engine, previewKey, requestSnapshot, createLivePreview,
+    /* pass-2 diagnostics: pending queue keys + the lock chain tail */
+    _dbg: () => ({ inflight: Array.from(inflight.keys()), cacheSize: cache.size }),
+    _chain: () => chain
+  };
 }

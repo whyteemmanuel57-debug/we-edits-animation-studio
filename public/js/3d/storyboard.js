@@ -655,17 +655,53 @@ export function specToScene(spec, name, mkId) {
   };
 }
 
-export function buildScenesFromStoryboard(sb, { characters, mkId }) {
-  /* one stable name→character map for the WHOLE story (Test E) */
+/* Phase pre-5 · auto-suggested BACKGROUND CROWD size for one beat:
+   busy public places get people, quiet rooms get none, and the
+   script's own words (crowd / market / playground / classroom …
+   vs alone / quiet / empty) override the environment default. */
+export function suggestExtrasCount(b) {
+  const env = b && b.environment || '';
+  const text = (((b && b.narration) || '') + ' ' + ((b && b.action) || '') +
+                ' ' + ((b && b.sceneDesc) || '')).toLowerCase();
+  if (/\b(quiet|alone|empty|silent|by herself|by himself)\b/.test(text)) return 0;
+  if (/\b(crowd|market|playground|classroom|party|audience|busy|students|shoppers)\b/.test(text)) return 5;
+  switch (env) {
+    case 'school':    return 3;
+    case 'street':    return 3;
+    case 'park':      return 3;
+    case 'shop':      return 2;
+    case 'office':    return 2;
+    case 'livingroom':return 1;
+    case 'kitchen':   return 1;
+    default:          return 0;   /* studio / bedroom — nobody wanders in */
+  }
+}
+
+export function buildScenesFromStoryboard(sb, { characters, mkId, castMap: userMap }) {
+  /* one stable name→character map for the WHOLE story (Test E).
+     Phase pre-5: the user's casting step (userMap) wins over the
+     automatic pick — a name mapped to null means "background
+     character": never a library actor on stage, it becomes part of
+     the auto-generated crowd (extrasCount). */
   const names = [];
   (sb.names || []).forEach(n => names.push(n));
   (sb.beats || []).forEach(b => (b.cast || []).forEach(c => {
     if (c.name && names.indexOf(c.name) < 0) names.push(c.name);
   }));
-  const castMap = assignCast(names, characters);
+  /* Phase pre-5: names the user's casting step already decided are
+     NOT auto-assigned — assignCast both maps AND renames its picks
+     ("Mia" lands on the library character), which would rename the
+     wrong character once the userMap overrides the pick. */
+  const autoNames = names.filter((n) =>
+    !userMap || !Object.prototype.hasOwnProperty.call(userMap, n));
+  const castMap = Object.assign(assignCast(autoNames, characters), userMap || {});
 
   return (sb.beats || []).map((b, i) => {
-    const cast = (b.cast && b.cast.length) ? b.cast : [{ name: null, role: 'hero' }];
+    const fullCast = (b.cast && b.cast.length) ? b.cast : [{ name: null, role: 'hero' }];
+    const isBg = (c) => !!(c.name && userMap && userMap[c.name] === null);
+    const bgN = fullCast.filter(isBg).length;
+    const cast = fullCast.filter(c => !isBg(c));
+    if (!cast.length) cast.push({ name: null, role: 'hero' });
     const n = cast.length;
     const block = blockCast(n);
     const seats = (SEATS[b.environment] || []).slice();
@@ -833,7 +869,14 @@ export function buildScenesFromStoryboard(sb, { characters, mkId }) {
       sceneDesc: b.sceneDesc || null,
       timing: { duration: dur }
     };
-    return specToScene(spec, b.heading, mkId);
+    const sc = specToScene(spec, b.heading, mkId);
+    /* Phase pre-5 · background crowd: user-set beat count (breakdown
+       step) or the environment/keyword suggestion, plus one crowd
+       member per story character the user cast as background */
+    const sug = (b.extrasCount != null) ? b.extrasCount : suggestExtrasCount(b);
+    sc.extrasCount = Math.max(0, (sug | 0) + bgN);
+    sc.extrasSeed = (i + 1) * 7919 + 13;
+    return sc;
   });
 }
 
